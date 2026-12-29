@@ -309,6 +309,92 @@ class StoreTest(unittest.TestCase):
             changed = [i for i in range(65536) if res[i] != img[i]]
             self.assertTrue(all(target <= i < target + fs for i in changed), f)
 
+    # --- gui #55: stored once, after a quiet time (STORE_QUIET_TICKS = 6 passes at 8 Hz)
+
+    START = ["#preset_load=0", "#store_loop=20"]  # nothing pending afterwards
+
+    def out_vol(self, flavour, img, preset, ch=1):
+        base = table_words(flavour, "data_store_addr_values")[preset]
+        return img[base + consts(flavour, "STORAGE_VOL_OUT_BASE")[0] - 1 + ch - 1]
+
+    def presets(self, flavour):
+        """every preset with defaults and its own level of output 1: 200 + preset"""
+        lines = []
+        for p in range(4):
+            lines += [f"1|set.1 preset.erase={p}", f"#preset_load={p}", f"1|set.1 gain.out.1={200 + p}",
+                      "#store_loop=20"]
+        _, img = self.run_at24(flavour, b"\xff" * 65536, lines, out=True)
+        self.assertEqual([self.out_vol(flavour, img, p) for p in range(4)], [200, 201, 202, 203], flavour)
+        return img
+
+    def loops(self, out):
+        return [l.split(":")[1].split() for l in out.splitlines() if l.startswith("@store_loop:")]
+
+    def test_store_once_after_the_last_change(self):
+        for f in FLAVOURS:
+            img = self.presets(f)
+            # one change; a slow move (one step per 3 passes); a fast one (135 steps, 5 per pass)
+            slow = [l for v in range(50, 70) for l in (f"1|set.1 gain.out.1={v}", "#store_loop=3")]
+            fast = [l for v in range(135) for l in [f"1|set.1 gain.out.1={v}"] + ["#store_loop=1"] * (v % 5 == 4)]
+            for move, last in ((["1|set.1 gain.out.1=99"], 99), (slow[:-1], 69), (fast[:-1], 134)):
+                out, res = self.run_at24(f, img, self.START + move + ["#store_loop=300"], out=True)
+                got = self.loops(out)
+                self.assertEqual(got[0], [], f)
+                self.assertTrue(all(g == [] for g in got[1:-1]), f)  # nothing while it moves
+                self.assertEqual(got[-1], ["6"], f)                  # once, a fixed time after the end
+                self.assertEqual(self.out_vol(f, res, 0), last, f)
+
+    def test_store_256_changes_are_not_lost(self):
+        """the 8-bit change counter of the original wrapped to 0 = nothing to store"""
+        f = "V40-96ELN"
+        move = [f"1|set.1 gain.out.1={v % 200}" for v in range(256)]
+        out, res = self.run_at24(f, self.presets(f), self.START + move + ["#store_loop=300"], out=True)
+        self.assertEqual(self.loops(out)[-1], ["6"])
+        self.assertEqual(self.out_vol(f, res, 0), 55)
+
+    def test_change_reaches_the_dsp_before_the_store(self):
+        f = "V40-96ELN"
+        out, res = self.run_at24(f, self.presets(f), ["#i2cdsp=1,68", "#i2cdsp=2,68", "#i2cdsp=2,6A", "#dsp_detect"] +
+                                 self.START + ["#i2clog=1", "1|set.1 gain.out.1=99", "#i2clog=0"], out=True)
+        log = out.split("@store_loop:")[1]
+        self.assertRegex(log, r"@i2c\d: S 6[8A] ")   # written to a DSP by the command itself
+        self.assertNotIn(" A8 ", log)                # and not to the preset EEPROM
+
+    def test_pending_change_and_preset_change(self):
+        f = "V40-96ELN"
+        img = self.presets(f)
+        change = self.START + ["1|set.1 gain.out.1=99"]
+        vols = lambda res: [self.out_vol(f, res, p) for p in range(4)]
+        # another preset: the change stays in the one that is left, nothing leaks into the new one
+        switch = ["#events_init", "#modc_init"]
+        _, res = self.run_at24(f, img, switch + change + ["1|set.1 preset.loaded=2"] + ["#modc"] * 3 +
+                               ["#store_loop=20"], out=True)
+        self.assertEqual(vols(res), [99, 201, 202, 203])
+        # copy: the copy holds the change
+        _, res = self.run_at24(f, img, change + ["1|set.1 preset.copy=3", "#store_loop=20"], out=True)
+        self.assertEqual(vols(res), [99, 201, 202, 99])
+        # erase another preset: the change is kept
+        _, res = self.run_at24(f, img, change + ["1|set.1 preset.erase=3", "#store_loop=20"], out=True)
+        self.assertEqual(vols(res)[:3], [99, 201, 202])
+        # erase the loaded one: the change does not come back
+        _, res = self.run_at24(f, img, change + ["1|set.1 preset.erase=0", "#store_loop=20"], out=True)
+        self.assertEqual(self.out_vol(f, res, 0), consts(f, "STORE_VOL_OUT_DEFAULT")[0])
+
+    def test_pending_change_and_restart(self):
+        """system.boot (also the way into the bootloader for an update) and the shutdown block"""
+        f = "V40-96ELN"
+        img = self.presets(f)
+        change = self.START + ["1|set.1 gain.out.1=99"]
+        out, res = self.run_at24(f, img, change + ["1|set.1 system.boot=1"], out=True)
+        self.assertIn("@reset", out)
+        self.assertEqual(self.out_vol(f, res, 0), 99)
+        s2 = table_bytes(f, "modc_sets_default")[32 + 31]
+        out, res = self.run_at24(f, img, ["#events_init", "#modc_init"] + self.START +
+                                 ["#pin=PIN_CPU_POWER_CTRL_IN,0", "#events_poll"] + ["#modc"] * (s2 + 3) +
+                                 ["1|set.1 gain.out.1=99", "#ms=6000", "#modc"], out=True)
+        self.assertIn("@shutdown:", out)
+        self.assertEqual(self.out_vol(f, res, 0), 99)
+
 
     # --- #106: erasing a preset that is not loaded leaves the loaded one alone
 
@@ -2583,6 +2669,19 @@ class SdPresetTest(unittest.TestCase):
             self.assertEqual(list(o[av[0] + vout - 1:av[0] + vout + 1]), [111, 122], f)  # saved to preset 0
             self.assertEqual(list(o[av[1] + vout - 1:av[1] + vout + 1]), [99, 122], f)   # and preset 1
             self.assertIn(b"11.11.26 18:30:00", ee, f)                  # date stored in the EEPROM
+
+    def test_pending_change_and_backup(self):
+        """gui #55: a backup holds a change that was not stored yet; after a restore the restart does
+        not write a pending change over the restored preset"""
+        f = "V40-96ELN"
+        a = table_words(f, "data_store_addr_values")[0] + consts(f, "STORAGE_VOL_OUT_BASE")[0] - 1
+        pre = ["1|set.1 preset.erase=0", "#preset_load=0", "#store_loop=20", "#sd_card=1", "#sd_init"]
+        out, _, o = self.run_sd(f, [], pre + ["1|set.1 gain.out.1=111", "1|set.1 system.sd.backup.preset=2",
+                                              "1|set.1 gain.out.1=99", "1|set.1 system.sd.restore.preset=2"],
+                                at24=b"\xff" * 65536)
+        self.assertIn("system.sd.backup.preset ok", out)
+        self.assertIn("@reset", out)
+        self.assertEqual(o[a], 111)
 
     def test_diagnostics(self):
         """get system.sd / system.sd.files (read-only); a card inserted later is mounted on request"""

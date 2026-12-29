@@ -491,6 +491,16 @@ static void store_cmd(const char *l)
 		for (int i = 1; i <= BAS_STORAGE_FRAMESIZE; i++)
 			printf("%02X", storage_non_biquadvalues[i]);
 		printf(" chksum_error=%u\n", store_chksum_error - before);
+	} else if (!strncmp(l, "#store_loop=", 12)) {  /* N passes of store_mainloop (8 Hz): in which was stored */
+		static uint8_t before[sizeof at24];
+		printf("@store_loop:");
+		for (int i = 1, n = atoi(l + 12); i <= n; i++) {
+			memcpy(before, at24, sizeof at24);
+			store_mainloop();
+			if (memcmp(before, at24, sizeof at24))
+				printf(" %d", i);
+		}
+		printf("\n");
 	} else if (!strncmp(l, "#store_save=", 12)) {
 		store_preset = (uint8_t)atoi(l + 12);
 		store_save_values_all();
@@ -561,6 +571,7 @@ static int sim_reset;
 
 void mcu_reset_delayed(void)
 {
+	store_flush();  /* as power.c */
 #ifdef SIM
 	sim_reset = 1;
 	return;
