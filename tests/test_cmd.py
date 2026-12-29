@@ -731,7 +731,7 @@ class Tas3108Test(unittest.TestCase):
         self.assertIn("@dsp_restart: hw=003F flag=255 restarted=0", out)    # all found: no reset
         self.assertNotIn("@soft_reset", out)
         # a core that answers but reports an error state (program not loaded): restart once as well
-        out, _ = self.run_dsp(f, image(f), {}, ["#i2cdev=1,68", "#i2cdev=2,68", "#i2cdev=2,6A,5=255", "#dsp_eeprom=1",
+        out, _ = self.run_dsp(f, image(f), {}, ["#i2cdev=1,68", "#i2cdev=2,68", "#i2cdev=2,6A,5=FF", "#dsp_eeprom=1",
                                                 "#dsp_eeprom=2", "#dsp_eeprom=3", "#dsp_detect", "#dsp_restart"])
         self.assertIn("@soft_reset", out)
         self.assertIn("@dsp_restart: hw=003F flag=1 restarted=0", out)
@@ -740,13 +740,13 @@ class Tas3108Test(unittest.TestCase):
         """#57: get system.hardware.dsp.1/.2 = what the cores reported in this start / before the restart."""
         f = "V41-96ELN-3"
         out, _ = self.run_dsp(f, image(f), {}, ["1|get.1 system.hardware.dsp.2", "#i2cdev=1,68", "#i2cdev=2,68",
-                                                "#i2cdev=2,6A,5=255", "#dsp_eeprom=1", "#dsp_eeprom=2",
+                                                "#i2cdev=2,6A,5=FF", "#dsp_eeprom=1", "#dsp_eeprom=2",
                                                 "#dsp_eeprom=3", "#dsp_detect", "1|get.1 system.hardware.dsp.1",
                                                 "#dsp_restart", "1|get.1 system.hardware.dsp.2",
                                                 "1|get.1 system.hardware.dsp.3"])
         self.assertIn("system.hardware.dsp.2=[0]", out)   # nothing kept yet
-        # empty EEPROMs: every core rewritten once and read back correctly; core 3 state byte 1 = 0x55
-        core3 = "[1,1,1,0,0,0,85,0,0,0,0,0]"
+        # empty EEPROMs: every core rewritten once and read back correctly; core 3 state byte 1 = 0xFF
+        core3 = "[1,1,1,0,0,0,255,0,0,0,0,0]"
         rec = f"[1,[1,1,1,0,0,0,0,0,0,0,0,0],[1,1,1,0,0,0,0,0,0,0,0,0],{core3},[0,0,0,0,0],[0,0,0,0,0]]"
         self.assertIn("system.hardware.dsp.1=" + rec, out)
         self.assertIn("system.hardware.dsp.2=" + rec, out)
@@ -2086,13 +2086,27 @@ class EventTest(LinesMixin, unittest.TestCase):
         f = "V41-96ELN-3"
         r1, r2, r3, r4 = consts(f, "EVENTS_FIELD_SPDIF_REC_1", "EVENTS_FIELD_SPDIF_REC_2",
                                 "EVENTS_FIELD_SPDIF_REC_3", "EVENTS_FIELD_SPDIF_REC_4")
-        out = self.lines(f, ["#i2cdev=1,20,122=0", "#i2cdev=1,22,122=0", "#spdif_init", "#events_init"] +
+        out = self.lines(f, ["#i2cdev=1,20,7A=0", "#i2cdev=1,22,7A=0", "#spdif_init", "#events_init"] +
                          ["#events_spdif"] * 6 + [f"#event?{n}" for n in (r1, r2, r3, r4)] + ["#regs=1,22,8"])
         vals = [l.split(":")[1].split(",")[0] for l in out if l.startswith("@event")]
         self.assertEqual(vals, ["1", "1", "1", "1"])  # silence register 0: valid PCM on every input
         regs = bytes.fromhex([l for l in out if l.startswith("@regs:")][0][6:])
         # 6 steps: mux 1(->5 over I2S),2,3,4,0,1(->5): ends on RX5
         self.assertEqual(regs[4] & 0x07, 0x05)
+
+
+@unittest.skipUnless(all(available(f) for f in FLAVOURS), "native harness not built")
+class EramMemoryTest(unittest.TestCase):
+    """system.hardware.memory.eram (#100): every cell is written, also on the PCB 3.0 layout."""
+
+    def test_every_cell_is_tested(self):
+        f = "V40-96ELN"
+        for si5338 in ([], ["#si5338"]):   # "#si5338" without the chip: 96ELN PCB 3.0 (#69)
+            p, ee = run(f, si5338 + ["1|set.1 system.hardware.memory.eram"], eeprom=image(f), want_eeprom=True)
+            self.assertIn("system.hardware.memory.eram=ok(&HF0)", p.stdout, p.stderr)
+            # below 0x0F00 (the kept values) only the flag of the factory reset differs from the last pattern
+            other = [hex(a) for a in range(2, 0x0F00) if ee[a] != 0xF0]
+            self.assertLessEqual(len(other), 3, (si5338, other[:40]))   # flag, fine tune (2 bytes)
 
 
 @unittest.skipUnless(all(available(f) for f in FLAVOURS), "native harness not built")

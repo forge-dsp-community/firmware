@@ -142,15 +142,21 @@ static void store_cmd(const char *l)
 	} else if (!strcmp(l, "#dsp_restart")) {     /* #45: end of systeminit, one restart if cores are missing */
 		hw_check_dsp_restart();
 		printf("@dsp_restart: hw=%04X flag=%u restarted=%u\n", hardware_dsp, eram_hw_read(0x0F11), hw_dsp_restarted);
-	} else if (!strncmp(l, "#i2cdev=", 8)) {  /* #i2cdev=<bus>,<addr hex>[,<reg>=<val>...] */
+	} else if (!strncmp(l, "#i2cdev=", 8)) {  /* #i2cdev=<bus>,<addr hex>[,<reg hex>=<val hex>...] */
 		unsigned bus, addr;
 		sscanf(l + 8, "%u,%x", &bus, &addr);
 		host_i2c_add((uint8_t)bus, (uint8_t)addr);
 		const char *q = strchr(strchr(l, ',') + 1, ',');
 		while (q) {
 			unsigned r, v;
-			if (sscanf(q + 1, "%x=%x", &r, &v) == 2)
+			if (sscanf(q + 1, "%x=%x", &r, &v) == 2) {
+				/* #101: register and value are hex; a decimal number must not write past regs[256] */
+				if (r > 0xFF || v > 0xFF) {
+					fprintf(stderr, "%s: register and value are hex, 00..FF\n", l);
+					exit(2);
+				}
 				host_i2c_regs((uint8_t)bus, (uint8_t)addr)[r] = (uint8_t)v;
+			}
 			q = strchr(q + 1, ',');
 		}
 	} else if (!strncmp(l, "#i2creg=", 8)) {    /* #i2creg=<bus>,<addr hex>,<reg hex>=<val hex>: change a register */

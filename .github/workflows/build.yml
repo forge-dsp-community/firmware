@@ -54,18 +54,23 @@ jobs:
         run: |
           python3 -m pip install --quiet numpy scipy
           python3 -m unittest -v tests.test_measure
+      - name: Filter test run against a simulated Forge
+        run: python3 -m unittest -v tests.test_filtertest
       - name: c45b3 tests (model + native chip45boot3 target)
         working-directory: tools/c45b3-host
         run: |
           make -C tests/ctarget
           FORGE_FIRMWARE_DIR="$GITHUB_WORKSPACE/forge-src" python3 -m unittest -v tests.test_c45b3
+      - name: Tuning export/restore tests
+        working-directory: tools/c45b3-host
+        run: python3 -m unittest -v tests.test_tuning
 
   build:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        flavour: [V30-96LN, V4x-96ELN, V4x-96ELN-3, V30-96LN-bringup, V4x-96ELN-bringup, V4x-96ELN-3-bringup]  # V30-96ELN: in V4x-96ELN (#69)
+        flavour: [V30-96LN, V4x-96ELN, V4x-96ELN-3, V30-96LN-bringup, V4x-96ELN-bringup, V4x-96ELN-3-bringup, V30-96ELN, V30-96ELN-bringup]  # V30-96ELN: built only, released as V4x-96ELN (#69)
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,7 +85,7 @@ jobs:
             ~/.cache/forge-dsp
           key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini', 'tools/get-toolchain.sh') }}
       - run: pip install platformio
-      - name: avr-gcc 16.1 (pinned sha256)
+      - name: avr-gcc 16.2.1 (pinned sha256)
         run: tools/get-toolchain.sh
       - name: Build ${{ matrix.flavour }}
         run: pio run -e "${{ matrix.flavour }}"
@@ -109,6 +114,7 @@ jobs:
           # from 2.5.0 one file per device family, without the board generation (#69):
           # V4x-96ELN -> 96ELN (96ELN PCB 3.0/4.0, CORE D8), V4x-96ELN-3 -> 96ELN-3, V30-96LN -> 96LN
           for f in dist/forge-dsp-*-bringup-"$v".hex; do
+            [[ "$f" == *-V30-96ELN-* ]] && continue  # would take the name of the 96ELN file
             cp "$f" "rel/$(basename "$f" | sed -e "s/-bringup-$v/-$v/" -e "s/^forge-dsp-V[0-9x][0-9x]-/forge-dsp-/")"
           done
           cd rel && sha256sum *.hex > SHA256SUMS && cat SHA256SUMS
