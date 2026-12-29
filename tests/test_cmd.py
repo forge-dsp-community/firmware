@@ -4207,9 +4207,9 @@ class DamagedPresetTest(unittest.TestCase):
     def test_damaged_biquad(self):
         for values, want in (("[1,1000,60,1414,0,128]", self.BYPASS),        # EQ
                              ("[14,100,60,707,0,128]", self.BYPASS),         # shelf
-                             ("[3,3000,0,707,0,128]", self.SILENT),          # high pass: never the full range
-                             ("[9,80,0,707,0,128]", self.SILENT),            # low pass
-                             ("[3,3000,0,707,0,0]", self.BYPASS)):           # switched off
+                             ("[9,3000,0,707,0,128]", self.SILENT),          # high pass: never the full range
+                             ("[3,80,0,707,0,128]", self.SILENT),            # low pass
+                             ("[9,3000,0,707,0,0]", self.BYPASS)):           # switched off
             for ch in (1, 5, 35):
                 with self.subTest(values=values, ch=ch):
                     core, a, blk = self.place(ch, 2)
