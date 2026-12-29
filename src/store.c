@@ -307,10 +307,9 @@ void store_restore_biquad_raw(void)
 	store_bq_nr = (uint16_t)(flow_bq_max() + 1);
 }
 
-void store_load_preset(void)
+/* store_load_values_all, read again on a checksum error */
+void store_load_values_checked(void)
 {
-	store_bq_gen++;
-	store_restore_biquad_raw();
 	uint8_t e_count = 0;
 	uint16_t e_store;
 	do {
@@ -324,6 +323,13 @@ void store_load_preset(void)
 			e_count++;
 		}
 	} while (e_store != store_chksum_error);
+}
+
+void store_load_preset(void)
+{
+	store_bq_gen++;
+	store_restore_biquad_raw();
+	store_load_values_checked();
 }
 
 void store_set_preset(void)

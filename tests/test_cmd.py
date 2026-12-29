@@ -396,6 +396,65 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.out_vol(f, res, 0), 99)
 
 
+    # --- #106: erasing a preset that is not loaded leaves the loaded one alone
+
+    ERASE_BASE = ["1|set.1 preset.erase=0", "#preset_load=0", "1|set.1 gain.out.1=99", "1|set.1 gain.out.2=88",
+                  "1|set.1 delay.1=77"] + ["#mainloop"] * 20
+
+    def frame_of(self, flavour, img, preset):
+        """the values frame of a preset without its checksum"""
+        cb, = consts(flavour, "STORAGE_CHKSUM_BASE")
+        base = table_words(flavour, "data_store_addr_values")[preset]
+        return img[base:base + cb - 1]
+
+    def test_erase_of_another_preset_keeps_the_loaded_values(self):
+        for f in FLAVOURS:
+            vout, dflt = consts(f, "STORAGE_VOL_OUT_BASE", "STORE_VOL_OUT_DEFAULT")
+            _, ref = self.run_at24(f, b"\xff" * 65536, self.ERASE_BASE, out=True)
+            want = bytearray(self.frame_of(f, ref, 0))
+            self.assertEqual(list(want[vout - 1:vout + 1]), [99, 88], f)
+            out, res = self.run_at24(f, b"\xff" * 65536, self.ERASE_BASE + [
+                "1|set.1 preset.erase=2", "1|get.1 gain.out.1", "1|get.1 preset.loaded",
+                "1|set.1 gain.out.3=55"] + ["#mainloop"] * 20, out=True)
+            self.assertIn("gain.out.1=99", out, f)
+            self.assertIn("preset.loaded=0", out, f)
+            want[vout + 1] = 55  # the next change stores the whole frame: only this value differs
+            self.assertEqual(self.frame_of(f, res, 0), bytes(want), f)
+            self.assertEqual(self.frame_of(f, res, 2)[vout - 1], dflt, f)  # and the other one is erased
+
+    def test_erase_of_another_preset_keeps_a_change_not_stored_yet(self):
+        for f in FLAVOURS:
+            vout, dflt = consts(f, "STORAGE_VOL_OUT_BASE", "STORE_VOL_OUT_DEFAULT")
+            _, res = self.run_at24(f, b"\xff" * 65536, self.ERASE_BASE + [
+                "1|set.1 gain.out.1=111", "1|set.1 preset.erase=2"] + ["#mainloop"] * 20, out=True)
+            self.assertEqual(list(self.frame_of(f, res, 0)[vout - 1:vout + 1]), [111, 88], f)
+            self.assertEqual(self.frame_of(f, res, 2)[vout - 1], dflt, f)
+
+    def test_erase_of_another_preset_keeps_an_input_that_is_not_stored(self):
+        """modc_mux_i sets the input in RAM only: #store_set stands for it"""
+        for f in FLAVOURS:
+            mux, = consts(f, "STORAGE_MUX_BASE")
+            _, res = self.run_at24(f, b"\xff" * 65536, self.ERASE_BASE + [
+                f"#store_set={mux},3", "1|set.1 preset.erase=2", "1|set.1 gain.out.3=55"] + ["#mainloop"] * 20, out=True)
+            self.assertEqual(self.frame_of(f, res, 0)[mux - 1], 3, f)
+
+    def test_erase_without_a_loaded_preset(self):
+        for f in FLAVOURS:
+            vout, dflt = consts(f, "STORAGE_VOL_OUT_BASE", "STORE_VOL_OUT_DEFAULT")
+            _, before = self.run_at24(f, b"\xff" * 65536, self.ERASE_BASE, out=True)
+            _, res = self.run_at24(f, before, ["#store_init", "1|set.1 preset.erase=2"], out=True)
+            self.assertEqual(self.frame_of(f, res, 0), self.frame_of(f, before, 0), f)
+            self.assertEqual(self.frame_of(f, res, 2)[vout - 1], dflt, f)
+
+    def test_erase_of_the_loaded_preset_resets_its_values(self):
+        for f in FLAVOURS:
+            vout, dflt = consts(f, "STORAGE_VOL_OUT_BASE", "STORE_VOL_OUT_DEFAULT")
+            out, res = self.run_at24(f, b"\xff" * 65536, self.ERASE_BASE + [
+                "1|set.1 gain.out.1=111", "1|set.1 preset.erase=0", "1|get.1 gain.out.1"] + ["#mainloop"] * 20, out=True)
+            self.assertIn(f"gain.out.1={dflt}", out, f)
+            self.assertEqual(list(self.frame_of(f, res, 0)[vout - 1:vout + 1]), [dflt, dflt], f)
+
+
 @unittest.skipUnless(all(available(f) for f in FLAVOURS), "native harness not built")
 class ExpanderTest(unittest.TestCase):
     """libs/expander: exact I2C transfers of the BASCOM code."""

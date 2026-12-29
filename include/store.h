@@ -26,6 +26,7 @@ void store_changed(void);           /* a value of the frame changed (it already 
 void store_flush(void);             /* store a pending change now */
 void store_discard(void);           /* forget a pending change: the frame is stored or replaced */
 void store_load_values_all(void);
+void store_load_values_checked(void);  /* the same, read again on a checksum error */
 void store_save_values_all(void);
 void store_load_bqtv(void);         /* -> buffer_bytes(1..10), backwards as BASCOM */
 void store_save_bqtv(void);         /* <- buffer_bytes(1..10) */
