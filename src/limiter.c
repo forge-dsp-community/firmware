@@ -17,6 +17,7 @@
 #include "eram.h"
 #include "flavour.h"
 #include "i2c.h"
+#include "store.h"
 #include "tas3108.h"
 
 #include "dsp_pool.h"
@@ -34,45 +35,66 @@ static const uint8_t do_slot[4] = {2, 3, 0, 1};
 
 uint8_t limiter_available(void) { return dsp_limiter_sub(0) != 0; }
 
+/* #109: a change goes to the DSP at once, into the EEPROM only after the quiet time of store.c, once per
+ * fader move. Between the two the values are here; without a pending change the EEPROM is read. */
+static struct { uint8_t t[8]; uint16_t attack, release; } ram;  /* fields as in the EEPROM */
+static uint8_t pending;
+
 static uint8_t valid(void) { return eram_rb(EE_MAGIC) == MAGIC; }
+
+static uint8_t steps(uint8_t out)  /* -0.5 dB steps */
+{
+	uint8_t s = pending ? ram.t[out - 1] : valid() ? eram_rb((uint16_t)(EE_T + out - 1)) : 0;
+	return s > 48 ? 0 : s;
+}
 
 int16_t limiter_threshold(uint8_t out)
 {
-	if (!valid() || out < 1 || out > 8)
-		return 0;
-	uint8_t s = eram_rb((uint16_t)(EE_T + out - 1));
-	return s > 48 ? 0 : (int16_t)(-5 * (int16_t)s);
+	return out < 1 || out > 8 ? 0 : (int16_t)(-5 * (int16_t)steps(out));
 }
 
 uint16_t limiter_attack(void)
 {
-	uint16_t v = valid() ? eram_rw(EE_ATTACK) : 0;
+	uint16_t v = pending ? ram.attack : valid() ? eram_rw(EE_ATTACK) : 0;
 	return v >= 1 && v <= 1000 ? v : DEF_ATTACK;
 }
 
 uint16_t limiter_release(void)
 {
-	uint16_t v = valid() ? eram_rw(EE_RELEASE) : 0;
+	uint16_t v = pending ? ram.release : valid() ? eram_rw(EE_RELEASE) : 0;
 	return v >= 1 && v <= 5000 ? v : DEF_RELEASE;
 }
 
-static void make_valid(void)
+static void change(void)  /* before a value in ram is set */
 {
-	if (valid())
+	if (!pending) {
+		for (uint8_t n = 1; n <= 8; n++)
+			ram.t[n - 1] = steps(n);
+		ram.attack = limiter_attack();
+		ram.release = limiter_release();
+		pending = 1;
+	}
+	store_changed_limiter();
+}
+
+void limiter_store(void)
+{
+	if (!pending)
 		return;
 	for (uint8_t i = 0; i < 8; i++)
-		eram_wb((uint16_t)(EE_T + i), 0);
-	eram_ww(EE_ATTACK, DEF_ATTACK);
-	eram_ww(EE_RELEASE, DEF_RELEASE);
+		eram_wb((uint16_t)(EE_T + i), ram.t[i]);  /* only bytes that differ are written */
+	eram_ww(EE_ATTACK, ram.attack);
+	eram_ww(EE_RELEASE, ram.release);
 	eram_wb(EE_MAGIC, MAGIC);
+	pending = 0;
 }
 
 uint8_t limiter_set_threshold(uint8_t out, int16_t tenths)
 {
 	if (out < 1 || out > 8 || tenths > 0 || tenths < LIMITER_MIN_TENTHS)
 		return 0;
-	make_valid();
-	eram_wb((uint16_t)(EE_T + out - 1), (uint8_t)((-tenths + 2) / 5));  /* 0.5 dB steps */
+	change();
+	ram.t[out - 1] = (uint8_t)((-tenths + 2) / 5);  /* 0.5 dB steps */
 	return 1;
 }
 
@@ -80,8 +102,8 @@ uint8_t limiter_set_attack(uint16_t v)
 {
 	if (v < 1 || v > 1000)
 		return 0;
-	make_valid();
-	eram_ww(EE_ATTACK, v);
+	change();
+	ram.attack = v;
 	return 1;
 }
 
@@ -89,8 +111,8 @@ uint8_t limiter_set_release(uint16_t v)
 {
 	if (v < 1 || v > 5000)
 		return 0;
-	make_valid();
-	eram_ww(EE_RELEASE, v);
+	change();
+	ram.release = v;
 	return 1;
 }
 

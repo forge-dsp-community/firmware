@@ -8,6 +8,7 @@
 #include "flavour_data.h"
 #include "i2c.h"
 #include "registers.h"
+#include "limiter.h"
 #include "store.h"
 #include "factory.h"
 #include "biquad.h"
@@ -22,6 +23,8 @@ uint16_t store_chksum_error;
 uint8_t store_bq_gen;  /* PORT (CODE_REVIEW 4.1): counts changes of the stored biquads (loudness cache) */
 uint16_t hardware_other;
 static uint8_t store_pending, store_quiet;
+#define PENDING_FRAME 1
+#define PENDING_LIMITER 2
 uint8_t store_values_bad;  /* PORT (#97) */
 
 #define STORE_RDY (hardware_other & (1u << BAS_AT24C512_STORE_RDY))
@@ -402,21 +405,28 @@ void store_set_preset(void)
  * one fixed quiet time. */
 void store_changed(void)
 {
-	store_pending = 1;
+	store_pending |= PENDING_FRAME;
+	store_quiet = 0;
+}
+
+void store_changed_limiter(void)
+{
+	store_pending |= PENDING_LIMITER;
 	store_quiet = 0;
 }
 
 void store_discard(void)
 {
-	store_pending = 0;
+	store_pending &= (uint8_t)~PENDING_FRAME;
 }
 
 void store_flush(void)
 {
-	if (!store_pending)
-		return;
+	uint8_t p = store_pending;
 	store_pending = 0;
-	if (store_preset >= BAS_MODUL_MAX_PRESET)  /* none loaded yet: no place, the load replaces the frame */
+	if (p & PENDING_LIMITER)
+		limiter_store();
+	if (!(p & PENDING_FRAME) || store_preset >= BAS_MODUL_MAX_PRESET)  /* none loaded yet: no place, the load replaces the frame */
 		return;
 	/* PORT (#97): RAM holds defaults because the frame was not readable. If it is now (a passing fault), a
 	 * change must not replace the tuning by them: it stays muted until the next load. If it is really
