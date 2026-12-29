@@ -230,11 +230,11 @@ Parameter, keine Ereigniseingänge. Es wirkt nur der erste eingeschaltete GALA-B
 | Flags 1 | Ausgänge (Bit 0 = Ausgang 1 … Bit 7 = Ausgang 8), deren Pegel angehoben wird | keine |
 | Flags 2 | Quelle: 0 = Befehl `system.kmh`; 1–3 = Masseeingang Imp 1–3 (`PIN_QUAD_DECODING_1…3`, PF3/PF2/PF1); 4–6 = Masseeingang Schalter 1–3 (`PIN_GROUND_SWITCH_1…3`, PA7/PA6/PA5) | Befehl |
 | Flags 3 | Startgeschwindigkeit in km/h: bis dahin keine Anhebung | 0 km/h |
-| Flags 4 | Grenze der Pegelanhebung in 0,5-dB-Schritten | 12 (6 dB) |
+| Flags 4 | Grenze der Pegelanhebung in 0,5-dB-Schritten | 12 (6 dB), höchstens 24 (12 dB) |
 | Event 1 | Pegelanhebung je 10 km/h über dem Start, 0,1 dB | 10 (1 dB) |
 | Event 2 | Bass-Anhebung je 10 km/h für den Loudness-Block, 0,1 dB | keine |
-| Event 3 | Grenze der Bass-Anhebung in 0,5-dB-Schritten | 12 (6 dB) |
-| Event 4 | Änderungsgeschwindigkeit in 0,1 dB/s | 10 (1 dB/s) |
+| Event 3 | Grenze der Bass-Anhebung in 0,5-dB-Schritten | 12 (6 dB), höchstens 24 (12 dB) |
+| Event 4 | Änderungsgeschwindigkeit in 0,1 dB/s | 10 (1 dB/s), höchstens 30 (3 dB/s) |
 | Sets 1+2 | Impulse je km (Low-Byte zuerst) | 4000 |
 | Sets 3 | Nur Quelle Befehl: ohne neuen Wert so lange, dann 0 km/h (0,1 s) | 30 (3 s) |
 | Sets 4, Bit 0/1 | Port, Typversion 21: auch den Pegel von Summe A/B (vor den Ketten 35/36) anheben | keine |
@@ -257,6 +257,10 @@ Ablauf (`src/gala.c`, 8-mal je Sekunde):
   255 (+16 dB). Ausgänge mit Pegel 0 (aus) bleiben aus. `get gain.out` liefert weiter den eingestellten Wert, gespeichert
   wird nichts. Der Bass-Zuschlag kommt auf die Bass-Anhebung jedes eingeschalteten Loudness-Blocks (zusammen höchstens
   12 dB), auch oberhalb seiner Referenz.
+- **Feste Grenzen (#99):** Pegel und Bass höchstens +12 dB, höchstens 3 dB/s, egal was im Block steht. Eine
+  Geschwindigkeitsänderung bis 4 km/h ändert die Anhebung nicht. Bei Quelle Impulse zählt eine Flanke nicht, die früher
+  als eine halbe Impulsperiode bei 300 km/h auf die letzte folgt (Prellen), und ein einzelner 1/8-s-Abschnitt mit
+  Störimpulsen zählt nur wie der zweithöchste.
 - **Ausschalten** oder anderer Typ: Pegel und Bass gehen sofort auf die eingestellten Werte zurück.
 
 Am DEV-Gerät geprüft (14.11.2026, 96ELN PCB 4.0, Quelle Befehl): ab 31 km/h, 1 dB je 10 km/h → bei 80 km/h nach rund 5 s

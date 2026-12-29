@@ -390,6 +390,10 @@ static void store_cmd(const char *l)
 		printf("@unmute:%d\n", api_autounmute_counter);
 	} else if (!strcmp(l, "#gala")) {             /* PORT (#71): one GALA pass (1/8 s) */
 		gala_mainloop();
+	} else if (!strncmp(l, "#gala_edge=", 11)) {    /* one edge at this time, 2 us units */
+		gala_edge((uint32_t)strtoul(l + 11, 0, 10));
+	} else if (!strcmp(l, "#gala_edges")) {           /* pulses counted and not yet taken */
+		printf("@edges:%u\n", (unsigned)gala_pulses());
 	} else if (!strncmp(l, "#gala_pulses=", 13)) {  /* pulses as from the pin interrupt */
 		gala_pulses_add((uint16_t)atoi(l + 13));
 	} else if (!strcmp(l, "#sysinit_done")) {   /* #81: end of a start (main.c) */
