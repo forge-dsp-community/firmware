@@ -13,6 +13,7 @@
 #include "power.h"
 #include "iface.h"
 #include "modc.h"
+#include "store.h"
 
 #define SHUTDOWN_DEBOUNCE_MS 50
 
@@ -32,6 +33,7 @@ void mcu_reset(void)
 
 void mcu_reset_delayed(void)
 {
+	store_flush();  /* PORT (gui #55): also before an update (system.boot) */
 	/* mcu_reset (libs/mcu/xmegaA3): debug_close, waitms 1000, software reset */
 	for (uint8_t b = 0; b < 4; b++)
 		iface_flush(b);
@@ -108,6 +110,8 @@ void power_poll(uint16_t ms_now)
 		low = 1;
 		low_since = ms_now;
 	} else if ((uint16_t)(ms_now - low_since) >= SHUTDOWN_DEBOUNCE_MS) {
+		PIN_CLR(PIN_CPU_POWER_CTRL_OUT);  /* amplifiers off first, as shutdown() */
+		store_flush();  /* PORT (gui #55): PF6 still holds the supply */
 		shutdown();
 	}
 }

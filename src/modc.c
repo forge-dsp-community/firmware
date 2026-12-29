@@ -336,6 +336,7 @@ static void modc_shutdown(void)
 			out(0x00);
 			CHG = 0x00;
 			sd_holding = 0;
+			store_flush();  /* PORT (gui #55) */
 			power_shutdown(0, SET(4));  /* the hold replaced set 3 */
 		}
 	} else {

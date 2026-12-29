@@ -241,6 +241,7 @@ void sd_backup_set(void)
 	uint32_t size;
 	if (!pick(slot, name, &size, 0))
 		return;
+	store_flush();  /* PORT (gui #55): the backup holds the last change */
 	if (!sd_mounted() || copy(name, size) || !write_info(slot)) {
 		cmd_error_unknown();
 		return;
@@ -298,6 +299,7 @@ void sd_restore_set(void)
 		cmd_error_unknown_para();   /* no INFO_S.TXT, or another model or PCB */
 		return;
 	}
+	store_flush();  /* PORT (gui #55): before, so that the restart does not write over the restored preset */
 	uint8_t e = restore(name, size);
 	if (e == 2) {
 		cmd_error_cmd_oor();

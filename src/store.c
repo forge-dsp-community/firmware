@@ -20,7 +20,7 @@ uint16_t store_bq_nr;
 uint16_t store_chksum_error;
 uint8_t store_bq_gen;  /* PORT (CODE_REVIEW 4.1): counts changes of the stored biquads (loudness cache) */
 uint16_t hardware_other;
-uint8_t storage_flags, storage_flags_check;
+static uint8_t store_pending, store_quiet;
 
 #define STORE_RDY (hardware_other & (1u << BAS_AT24C512_STORE_RDY))
 #define BUS 1  /* #5 */
@@ -101,8 +101,7 @@ void eeprom_init(void)
 
 static void store_init_body(void)
 {
-	storage_flags = 0;
-	storage_flags_check = 0;
+	store_discard();
 	if (factory_write()) {  /* preset 0 to defaults, copied to all presets, selected */
 		store_preset = 0x00;
 		store_erase_preset();
@@ -338,17 +337,34 @@ void store_set_preset(void)
 	set_register(BAS_REG_LOAD_PRESET, store_preset);
 }
 
-/* save the values frame once the changes stop (one main loop without a new change) */
+/* PORT (gui #55): the original counted the changes and stored after as many passes: slow changes (below
+ * 8 per second) were stored over and over during a fader move, a fast move only many seconds after
+ * its end (135 changes in 2 s: 15 s), and never when the 8-bit count wrapped to 0. Now every change restarts
+ * one fixed quiet time. */
+void store_changed(void)
+{
+	store_pending = 1;
+	store_quiet = 0;
+}
+
+void store_discard(void)
+{
+	store_pending = 0;
+}
+
+void store_flush(void)
+{
+	if (!store_pending)
+		return;
+	store_pending = 0;
+	if (store_preset < BAS_MODUL_MAX_PRESET)  /* none loaded yet: no place, the load replaces the frame */
+		store_save_values_all();
+}
+
 void store_mainloop(void)
 {
-	if (storage_flags > 0) {
-		if (storage_flags < storage_flags_check) {
-			storage_flags = 0;
-			storage_flags_check = 0;
-			store_save_values_all();
-		}
-		storage_flags_check++;
-	}
+	if (store_pending && ++store_quiet >= STORE_QUIET_TICKS)
+		store_flush();
 }
 
 /* --- preset copy / erase (libs/store/functions.bas, cores/<n>) --- */
@@ -392,6 +408,7 @@ static void event_number(const uint16_t *ev, uint8_t v)
 
 void store_copy_preset(void)
 {
+	store_flush();  /* the copy is made from the EEPROM */
 	store_bq_gen++;
 	COPY(data_store_addr_values, BAS_LIMIT_STORE_ADDR_VALUES, BUS, BAS_EEPROM_ADR_W);
 	COPY(data_store_addr_bqcluster, BAS_LIMIT_STORE_ADDR_BQCLUSTER, BUS, BAS_EEPROM_ADR_W);

@@ -84,7 +84,7 @@ void api_set_out_mute_store(uint8_t v)
 {
 	storage_mute_out = v;
 	api_set_out_mute();
-	storage_flags++;
+	store_changed();
 }
 
 uint8_t api_get_out_mute_store(void) { return storage_mute_out; }
@@ -134,7 +134,7 @@ void api_set_in_vol(uint8_t ch, uint8_t v)
 	}
 	if (api_store == 1) {
 		SV(BAS_STORAGE_VOL_IN_BASE, ch) = v;
-		storage_flags++;
+		store_changed();
 	}
 }
 
@@ -150,7 +150,7 @@ void api_set_spdif_vol(uint8_t ch, uint8_t v)
 #endif
 	if (api_store == 1) {
 		SV(BAS_STORAGE_VOL_SPDIF_BASE, ch) = v;
-		storage_flags++;
+		store_changed();
 	}
 }
 
@@ -181,7 +181,7 @@ void api_set_out_vol(uint8_t ch, uint8_t v)
 		modc_set_run(BAS_ONOUTVOL);  /* a volumen block computes the outputs */
 	if (api_store == 1) {
 		SV(BAS_STORAGE_VOL_OUT_BASE, ch) = v;
-		storage_flags++;
+		store_changed();
 	}
 }
 
@@ -240,7 +240,7 @@ void api_set_phase(uint8_t v)
 		dac_set_mute(m);
 	if (api_store == 1) {
 		storage_phase = v;
-		storage_flags++;
+		store_changed();
 	}
 }
 
@@ -281,7 +281,7 @@ void api_set_delay(uint8_t ch, uint16_t v)
 	set_delay_pair(BAS_STORAGE_DELAY_BASE, ch, v, data_flow_pair_delay_dsp, data_flow_pair_delay_reg);
 	if (api_store == 1) {
 		sw_set(BAS_STORAGE_DELAY_BASE, ch, v);
-		storage_flags++;
+		store_changed();
 	}
 }
 
@@ -293,7 +293,7 @@ void api_set_delay_in(uint8_t ch, uint16_t v)
 	set_delay_pair(BAS_STORAGE_DELAY_IN_BASE, ch, v, data_flow_pair_delay_in_dsp, data_flow_pair_delay_in_reg);
 	if (api_store == 1) {
 		sw_set(BAS_STORAGE_DELAY_IN_BASE, ch, v);
-		storage_flags++;
+		store_changed();
 	}
 }
 
@@ -722,7 +722,7 @@ uint8_t api_set_in_input(uint8_t v)
 		api_set_out_mute_change();  /* the mux is set by api_set_mix_reg with the auto unmute */
 		SV(BAS_STORAGE_MUX_BASE, pos) = v;
 		if (api_store == 1)
-			storage_flags++;
+			store_changed();
 	}
 	api_publish_in_input();
 	return 1;
@@ -775,6 +775,7 @@ void api_preset_load(uint8_t preset)
 		return;
 	event_set_value(BAS_EVENTS_FIELD_SYSTEM_PRESET, preset);
 	api_set_out_mute_change();
+	store_flush();  /* PORT (gui #55): the last change belongs to the preset that is left */
 	store_preset = preset;
 	store_load_preset();
 	api_store = 0;

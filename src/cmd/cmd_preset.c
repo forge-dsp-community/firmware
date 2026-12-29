@@ -40,6 +40,7 @@ void cmd_set_preset(void)
 		cmd_answer_ok();
 		if (store_preset == (uint8_t)v)
 			modc_chk_affect();
+		store_discard();  /* PORT (gui #55): saved below, or erased with the loaded preset */
 		preset = store_preset;
 		/* PORT (#106): erasing puts the defaults into the frame in RAM, which belongs to the loaded
 		 * preset. Keep that one in its EEPROM place meanwhile: RAM can be ahead of it (a change
