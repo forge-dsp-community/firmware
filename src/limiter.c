@@ -112,35 +112,74 @@ static void write_reg(uint8_t core, uint8_t sub, const uint32_t *w, uint8_t n)
 	dsp_set_reg((uint8_t)(n * 4));
 }
 
+/* outputs 1-4 are on core 3, 5-8 on core 2 */
+static uint8_t core_of(uint8_t out) { return out <= 4 ? 3 : 2; }
+
+static uint8_t core_limits(uint8_t core)  /* an output of the core has a threshold */
+{
+	for (uint8_t n = 1; n <= 8; n++)
+		if (core_of(n) == core && limiter_threshold(n) != 0)
+			return 1;
+	return 0;
+}
+
+static void write_threshold(uint8_t out)
+{
+	int16_t t = limiter_threshold(out);
+	uint32_t w[2] = {0x00800000UL, 0x00800000UL};
+	if (t != 0) {
+		double lin = pow(10.0, t / 200.0);
+		w[0] = dsp_math_to523(1.0 / lin);
+		w[1] = dsp_math_to523(lin);
+	}
+	write_reg(core_of(out), dsp_limiter_sub(do_slot[(out - 1) % 4]), w, 2);
+}
+
+static void write_times(uint8_t core)
+{
+	const double fs = BAS_FLOW_SAMPLE_RATE;
+	uint32_t r = dsp_math_to523(1.0 - exp(-1000.0 / (limiter_release() * fs)));
+	uint32_t w[3];
+	w[0] = core_limits(core) ? dsp_math_to523(exp(-10000.0 / (limiter_attack() * fs))) : 0x00800000UL;
+	w[1] = 0x00800000UL - r;  /* 1 - rel exactly, so that g = 1 stays 1 */
+	w[2] = r;
+	write_reg(core, dsp_limiter_sub(4), w, 3);
+}
+
 void limiter_apply(void)
 {
 	if (!limiter_available())
 		return;
-	const double fs = BAS_FLOW_SAMPLE_RATE;
-	uint8_t on[4] = {0};
-	for (uint8_t n = 1; n <= 8; n++) {
-		int16_t t = limiter_threshold(n);
-		uint8_t core = n <= 4 ? 3 : 2;
-		uint32_t w[2];
-		if (t == 0) {
-			w[0] = w[1] = 0x00800000UL;
-		} else {
-			double lin = pow(10.0, t / 200.0);
-			w[0] = dsp_math_to523(1.0 / lin);
-			w[1] = dsp_math_to523(lin);
-			on[core] = 1;
-		}
-		write_reg(core, dsp_limiter_sub(do_slot[(n - 1) % 4]), w, 2);
+	for (uint8_t n = 1; n <= 8; n++)
+		write_threshold(n);
+	write_times(2);
+	write_times(3);
+}
+
+/* #108: a change is written while the outputs play, so only what it affects. The attack factor of a
+ * core changes with its first threshold (written before it) and its last one (after it): the soft
+ * part then works whenever a threshold is active, the block never only clips. */
+static uint8_t change_threshold(uint8_t out, int16_t tenths)
+{
+	uint8_t core = core_of(out), was = core_limits(core);
+	if (!limiter_set_threshold(out, tenths))
+		return 0;
+	uint8_t is = core_limits(core);
+	if (is && !was)
+		write_times(core);
+	write_threshold(out);
+	if (was && !is)
+		write_times(core);
+	return 1;
+}
+
+static uint8_t change_times(uint8_t ok)
+{
+	if (ok) {
+		write_times(2);
+		write_times(3);
 	}
-	double rel = 1.0 - exp(-1000.0 / (limiter_release() * fs));
-	uint32_t r = dsp_math_to523(rel);
-	for (uint8_t core = 2; core <= 3; core++) {
-		uint32_t w[3];
-		w[0] = on[core] ? dsp_math_to523(exp(-10000.0 / (limiter_attack() * fs))) : 0x00800000UL;
-		w[1] = 0x00800000UL - r;  /* 1 - rel exactly, so that g = 1 stays 1 */
-		w[2] = r;
-		write_reg(core, dsp_limiter_sub(4), w, 3);
-	}
+	return ok;
 }
 
 /* --- commands ------------------------------------------------------------------------------ */
@@ -204,11 +243,11 @@ void cmd_set_system_dsp(void)
 	uint16_t w4 = req_w(cmd_req_word_four);
 	uint8_t ok;
 	if (REQ_B(10) == cmd_req_number)
-		ok = limiter_set_threshold(REQ_B(9), v);
+		ok = change_threshold(REQ_B(9), v);
 	else if (w4 == 0x6174)
-		ok = v > 0 && limiter_set_attack((uint16_t)v);
+		ok = change_times(v > 0 && limiter_set_attack((uint16_t)v));
 	else if (w4 == 0x7265)
-		ok = v > 0 && limiter_set_release((uint16_t)v);
+		ok = change_times(v > 0 && limiter_set_release((uint16_t)v));
 	else {
 		cmd_error_unknown();
 		return;
@@ -217,6 +256,5 @@ void cmd_set_system_dsp(void)
 		cmd_error_cmd_oor();
 		return;
 	}
-	limiter_apply();
 	cmd_answer_ok();
 }

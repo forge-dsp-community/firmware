@@ -1576,7 +1576,9 @@ class SystemMuteTest(LinesMixin, unittest.TestCase):
     def test_which_commands_mute(self):
         f = "V40-96ELN"
         quiet = ["1|set.1 system.baud.usb=32", "1|set.1 system.sd.close=0", "1|set.1 system.errors=0",
-                 "1|set.1 system.timing=0", "1|set.1 system.kmh=10"]
+                 "1|set.1 system.timing=0", "1|set.1 system.kmh=10",
+                 "1|set.1 system.dsp.limiter.1=-60", "1|set.1 system.dsp.limiter.attack=5",
+                 "1|set.1 system.dsp.limiter.release=200"]
         loud = ["1|set.1 system.debug.hide=0", "1|set.1 system.sd.restore.1=0"]
         cmds = BiquadCmdTest.PRE + ["#mainloop"] * 300
         for c in quiet + loud:
@@ -3480,12 +3482,10 @@ class LimiterCmdTest(LinesMixin, unittest.TestCase):
         t = 10 ** (-6.0 / 20)
         # output 1 = DO3 of core 3 (0x6A): subaddress 0xF2 = [1/T, T]
         self.assertIn([self.w523(1 / t), self.w523(t)], self.writes(out, "6A", 0xF2))
-        self.assertIn([0x00800000, 0x00800000], self.writes(out, "68", 0xF2))      # output 5 off
         rel = 1 - math.exp(-1000 / (100 * 96000))
         att = math.exp(-10000 / (1 * 96000))
-        shared3, shared2 = self.writes(out, "6A", 0xF4)[-1], self.writes(out, "68", 0xF4)[-1]
+        shared3 = self.writes(out, "6A", 0xF4)[-1]
         self.assertAlmostEqual(shared3[0], self.w523(att), delta=1)                   # core 3 limits: attack (to523 truncates)
-        self.assertEqual(shared2[0], 0x00800000)                                     # core 2 all off: transparent
         self.assertEqual(shared3[1] + shared3[2], 0x00800000)                        # 1 - rel + rel = 1 exactly
         self.assertAlmostEqual(shared3[2], self.w523(rel), delta=1)
         self.assertIn("system.dsp.limiter=[-60,0,0,0,0,0,0,0]", text)
@@ -3494,6 +3494,38 @@ class LimiterCmdTest(LinesMixin, unittest.TestCase):
         self.assertIn("system.dsp.limiter.release=100", text)
         self.assertEqual(text.count("command out of range"), 3)
         self.assertIn("system.dsp.limiter.x unknown command", text)
+
+    def test_change_writes_only_what_it_affects(self):
+        """#108: the outputs play during a change. Order of the writes: attack before the first threshold of
+        a core and after its last one"""
+        def subs(prepare, cmd):
+            out = self.lines("V40-96ELN", self.PRE + prepare + ["#i2clog=1", cmd, "#i2clog=0"])
+            return [tuple(m.groups()) for l in out if l.startswith("@i2c2:") and "Sr" not in l
+                    for m in [re.search(r"S (6[8A]) (F[0-4]) ", l)] if m]
+        s = "1|set.1 system.dsp.limiter."
+        self.assertEqual(subs([], s + "1=-60"), [("6A", "F4"), ("6A", "F2")])               # first of core 3
+        self.assertEqual(subs([s + "1=-60"], s + "1=-65"), [("6A", "F2")])                  # dragging
+        self.assertEqual(subs([s + "1=-60"], s + "2=-65"), [("6A", "F3")])
+        self.assertEqual(subs([s + "1=-60"], s + "5=-60"), [("68", "F4"), ("68", "F2")])    # first of core 2
+        self.assertEqual(subs([s + "1=-60"], s + "1=0"), [("6A", "F2"), ("6A", "F4")])      # last of core 3
+        self.assertEqual(subs([s + "1=-60", s + "2=-60"], s + "1=0"), [("6A", "F2")])
+        self.assertEqual(subs([s + "1=-60"], s + "attack=5"), [("68", "F4"), ("6A", "F4")])
+        self.assertEqual(subs([s + "1=-60"], s + "release=50"), [("68", "F4"), ("6A", "F4")])
+        self.assertEqual(subs([s + "1=-60"], s + "1=-250"), [])                             # out of range
+
+    def test_start_writes_all(self):
+        """after a restart every stored value is in the DSP; a core without a threshold is transparent"""
+        f = "V40-96ELN"
+        _, ee = run(f, self.PRE + ["1|set.1 system.dsp.limiter.1=-60"], want_eeprom=True)
+        p, _ = run(f, self.PRE + ["#i2clog=1", "#limiter_apply", "#i2clog=0"], eeprom=ee, want_eeprom=True)
+        out = p.stdout.splitlines()
+        t = 10 ** (-6.0 / 20)
+        for sub in range(0xF0, 0xF4):
+            want = [self.w523(1 / t), self.w523(t)] if sub == 0xF2 else [0x00800000, 0x00800000]
+            self.assertEqual(self.writes(out, "6A", sub), [want], hex(sub))
+            self.assertEqual(self.writes(out, "68", sub), [[0x00800000, 0x00800000]], hex(sub))
+        self.assertLess(self.writes(out, "6A", 0xF4)[0][0], 0x00800000)
+        self.assertEqual(self.writes(out, "68", 0xF4)[0][0], 0x00800000)
 
     def test_stored_and_not_on_v30_96ln(self):
         f = "V40-96ELN"

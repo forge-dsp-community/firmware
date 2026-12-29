@@ -103,6 +103,7 @@ const uint8_t *host_i2c_blockdata(uint8_t bus, uint8_t addr, uint8_t reg);
 #include "hwcheck.h"
 #include "bqramp.h"
 #include "level.h"
+#include "limiter.h"
 #include "gala.h"
 
 uint8_t iface_buart_channel[iface_ch_max + 1] = { 0, 0, 2, 1, 3 };
@@ -443,6 +444,8 @@ static void store_cmd(const char *l)
 		printf("@bqramp:%u\n", bqramp_active());
 	} else if (!strcmp(l, "#mutesys")) {            /* PORT (#68): mute priority "system" (shutdown) */
 		printf("@mutesys:%u\n", api_get_out_mute_prio(api_mute_out_prio_system));
+	} else if (!strcmp(l, "#limiter_apply")) {      /* PORT (#58): as main() at the start */
+		limiter_apply();
 	} else if (!strcmp(l, "#mutechg")) {            /* mute priority "change" (auto unmute) */
 		printf("@mutechg:%u\n", api_get_out_mute_prio(api_mute_out_prio_change));
 	} else if (!strncmp(l, "#mixval=", 8)) {         /* #14: effective mixer value c,g */
@@ -655,7 +658,6 @@ static const char *const sim_board[] = {
 };
 #include "factory.h"
 #include "ir.h"
-#include "limiter.h"
 #include "loopcall.h"
 #include "sd.h"
 #include "supply.h"
