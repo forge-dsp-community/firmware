@@ -248,9 +248,8 @@ static void set_bq_ch(void)
 }
 
 /* PORT extension (#44): biquad.clickless = 0/1, fade biquad.CH.N.calc instead of muting.
- * get biquad.clickless.busy = number of biquads still fading (Prüfung 19.11.2026): the fades share
- * BQRAMP_WRITES steps per main loop pass, eight large changes at once take up to about 16 s; a
- * tool or the GUI can wait for 0 instead of a fixed time. */
+ * get biquad.clickless.busy = number of biquads still fading (Prüfung 19.11.2026): eight large
+ * changes at once take about 2 s (bqramp.c); a tool or the GUI can wait for 0 instead of a fixed time. */
 static uint8_t clickless_cmd(uint8_t set)
 {
 	if (req_w(cmd_req_word_two) != 0x636C)

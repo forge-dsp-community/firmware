@@ -144,7 +144,7 @@ def header(flavour):
                  f"static const uint16_t dsp_1_do_word[2] = {{{', '.join(f'0x{x:03X}' for x in d1[6:8])}}};")
     report.append("core 1 DO7/8 " + " ".join(f"D_{x:03X}" for x in d1[6:8]))
     subs = dsp_limiter.subs_of(imgs[2])
-    parts.append("/* output limiter (#58, tools/dsp_limiter.py): subaddresses of program 2, [1/T, T] for DO1..DO4,\n"
+    parts.append("/* output limiter (#58, tools/dsp_limiter.py): subaddresses of program 2, [1 - T] for DO1..DO4,\n"
                  " * then [attack, 1 - release, release] */\n#define DSP_LIMITER 1\n"
                  f"static const uint8_t dsp_2_limiter_sub[5] = {{{', '.join(f'0x{x:02X}' for x in subs)}}};")
     report.append("pools " + ", ".join(f"core {k}: {len(progs[1 if k == 1 else 2].slots)}" for k in sorted(cores)))

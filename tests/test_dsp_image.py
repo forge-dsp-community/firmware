@@ -284,8 +284,8 @@ class OptHeaderTest(unittest.TestCase):
                 words = dis.program(di.parse(img)[0])
                 self.assertEqual(asm.check(words), [], (f, n))
                 orig = asm.cycles(dis.program(di.parse(di.extract(os.path.join(base, "flavour_data.h"), n))[0]))
-                # program 2 carries the output limiter (#58, 4 x 27 instructions): without it shorter than the original
-                extra = 4 * 27 if n == 2 else 0
+                # program 2 carries the output limiter (#58, 4 x 25 instructions): without it shorter than the original
+                extra = 4 * 25 if n == 2 else 0
                 self.assertLess(asm.cycles(words) - extra, orig, (f, n))
                 self.assertLessEqual(asm.cycles(words), 1408, (f, n))
 
@@ -313,7 +313,7 @@ class ChainTest(unittest.TestCase):
 
     def _run(self, words, coef, data, frames=120):
         r = random.Random(2)
-        state = {a: r.randrange(-(1 << 22), 1 << 22) for a in range(1022)}
+        state = {a: r.randrange(-(1 << 38), 1 << 38) for a in range(1022)}
         core = tas3108_sim.Core(words, coef, {**state, **data}, 1)
         rng = random.Random(3)
         return [core.frame([rng.randrange(-(1 << 23), 1 << 23) for _ in range(8)]) for _ in range(frames)]
@@ -376,7 +376,7 @@ class PoolTest(unittest.TestCase):
                 coef.update({c + k: 0 for k in range(1, 5)})
             off += n
         r = random.Random(2)
-        state = {a: r.randrange(-(1 << 22), 1 << 22) for a in range(1022)}
+        state = {a: r.randrange(-(1 << 38), 1 << 38) for a in range(1022)}
         core = tas3108_sim.Core(p.generate(lengths), coef, {**state, **data}, 1)
         rng = random.Random(3)
         return [core.frame([rng.randrange(-(1 << 23), 1 << 23) for _ in range(8)]) for _ in range(frames)]
@@ -413,7 +413,7 @@ class LimiterTest(unittest.TestCase):
     def run_block(self, amp, t_db, n=3000, f=1000.0, rate=96000.0, **kw):
         import math
         core = self.L.block_core(t_db=t_db, **kw)
-        fs = 1 << 31                            # CLP32 level of the simulator's data values
+        fs = tas3108_sim.FS
         g_addr = self.L.layout()["g0"]
         out, gains = [], []
         for i in range(n):
@@ -439,7 +439,7 @@ class LimiterTest(unittest.TestCase):
         core = self.L.block_core(t_db=-6.0)
         g = self.L.layout()["g0"]
         for i in range(200):                                              # loud, then silence
-            core.data[0x100] = (1 << 31) - 1 if i % 2 else -(1 << 31)
+            core.data[0x100] = tas3108_sim.FS - 1 if i % 2 else -tas3108_sim.FS
             core.frame([0] * 8)
         low = core.data[g]
         for i in range(2000):
@@ -447,6 +447,51 @@ class LimiterTest(unittest.TestCase):
             core.frame([0] * 8)
         self.assertLess(low, 0.6 * self.L.ONE)
         self.assertGreater(core.data[g], 0.85 * self.L.ONE)               # release: back towards 1 (1/1024 per sample)
+
+    def test_threshold_change_above_the_signal_is_silent(self):
+        """#108: thresholds written while a tone plays, none below it: every sample stays bit identical"""
+        import math
+        core = self.L.block_core(t_db=0)
+        o = self.L.layout()["o0"]
+        core.coef[self.L.layout()["att"]] = self.L.ONE // 2
+        for i in range(2000):
+            core.coef[o] = self.L.coefs((0, -1, -6, -6.5, -12)[i % 5])[0]   # each sample another one
+            w = int(0.2 * tas3108_sim.FS * math.sin(2 * math.pi * 1234 * i / 96000))
+            core.data[0x100] = w
+            core.frame([0] * 8)
+            self.assertEqual(core.data[0x100], w, i)
+        self.assertEqual(core.data[self.L.layout()["g0"]], self.L.ONE)
+
+    def test_compare_flag(self):
+        """COMP after SLEU067A table 15: magnitudes count only with opposite signs"""
+        from tas3108_sim import compare_flag
+        for a, b, f in ((5, 3, 0), (3, 5, 0), (0, 0, 0), (-5, -3, 1), (-3, -5, 1), (-3, -3, 1),
+                        (5, -3, 1), (3, -5, 0), (-5, 3, 1), (-3, 5, 0), (3, -3, 1), (-3, 3, 0), (0, -1, 0)):
+            self.assertEqual(compare_flag(a, b), f, (a, b))
+
+    def test_gain_stays_below_the_threshold(self):
+        """#108, bench 96ELN: with a threshold on any output of the core (attack active) the tone below it fell
+        by 20.9 dB with attack 10 ms and into the noise with 0.1 ms: COMP of two operands of equal sign"""
+        import math
+        for attack_ms in (0.1, 10):
+            att, rel = math.exp(-1000 / (attack_ms * 96000)), 1 - math.exp(-1000 / (100 * 96000))
+            for t_db in (0, -6):                          # 0: only another output of the core has one
+                core = self.L.block_core(t_db=-6, attack=att, release=rel)
+                core.coef[self.L.layout()["o0"]] = self.L.coefs(t_db)[0]
+                for i in range(5000):
+                    w = int(10 ** (-29.7 / 20) * tas3108_sim.FS * math.sin(2 * math.pi * 1234 * i / 96000))
+                    core.data[0x100] = w
+                    core.frame([0] * 8)
+                    self.assertEqual(core.data[0x100], w, (attack_ms, t_db, i))
+
+    def test_limits_each_half_wave(self):
+        """only positive or only negative peaks over the threshold: both take the gain down"""
+        for sign in (1, -1):
+            core = self.L.block_core(t_db=-6)
+            for _ in range(50):
+                core.data[0x100] = sign * int(0.9 * tas3108_sim.FS)
+                core.frame([0] * 8)
+            self.assertLess(core.data[self.L.layout()["g0"]], 0.6 * self.L.ONE, sign)
 
     def test_off_is_bit_identical(self):
         """off (defaults): DO of the program with the block equal to the program without it"""

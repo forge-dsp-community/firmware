@@ -103,6 +103,7 @@ const uint8_t *host_i2c_blockdata(uint8_t bus, uint8_t addr, uint8_t reg);
 #include "hwcheck.h"
 #include "bqramp.h"
 #include "level.h"
+#include "limiter.h"
 #include "gala.h"
 
 uint8_t iface_buart_channel[iface_ch_max + 1] = { 0, 0, 2, 1, 3 };
@@ -137,15 +138,21 @@ static void store_cmd(const char *l)
 	} else if (!strcmp(l, "#dsp_restart")) {     /* #45: end of systeminit, one restart if cores are missing */
 		hw_check_dsp_restart();
 		printf("@dsp_restart: hw=%04X flag=%u restarted=%u\n", hardware_dsp, eram_hw_read(0x0F11), hw_dsp_restarted);
-	} else if (!strncmp(l, "#i2cdev=", 8)) {  /* #i2cdev=<bus>,<addr hex>[,<reg>=<val>...] */
+	} else if (!strncmp(l, "#i2cdev=", 8)) {  /* #i2cdev=<bus>,<addr hex>[,<reg hex>=<val hex>...] */
 		unsigned bus, addr;
 		sscanf(l + 8, "%u,%x", &bus, &addr);
 		host_i2c_add((uint8_t)bus, (uint8_t)addr);
 		const char *q = strchr(strchr(l, ',') + 1, ',');
 		while (q) {
 			unsigned r, v;
-			if (sscanf(q + 1, "%x=%x", &r, &v) == 2)
+			if (sscanf(q + 1, "%x=%x", &r, &v) == 2) {
+				/* #101: register and value are hex; a decimal number must not write past regs[256] */
+				if (r > 0xFF || v > 0xFF) {
+					fprintf(stderr, "%s: register and value are hex, 00..FF\n", l);
+					exit(2);
+				}
 				host_i2c_regs((uint8_t)bus, (uint8_t)addr)[r] = (uint8_t)v;
+			}
 			q = strchr(q + 1, ',');
 		}
 	} else if (!strncmp(l, "#i2creg=", 8)) {    /* #i2creg=<bus>,<addr hex>,<reg hex>=<val hex>: change a register */
@@ -447,6 +454,8 @@ static void store_cmd(const char *l)
 		printf("@bqramp:%u\n", bqramp_active());
 	} else if (!strcmp(l, "#mutesys")) {            /* PORT (#68): mute priority "system" (shutdown) */
 		printf("@mutesys:%u\n", api_get_out_mute_prio(api_mute_out_prio_system));
+	} else if (!strcmp(l, "#limiter_apply")) {      /* PORT (#58): as main() at the start */
+		limiter_apply();
 	} else if (!strcmp(l, "#mutechg")) {            /* mute priority "change" (auto unmute) */
 		printf("@mutechg:%u\n", api_get_out_mute_prio(api_mute_out_prio_change));
 	} else if (!strncmp(l, "#mixval=", 8)) {         /* #14: effective mixer value c,g */
@@ -495,6 +504,16 @@ static void store_cmd(const char *l)
 		for (int i = 1; i <= BAS_STORAGE_FRAMESIZE; i++)
 			printf("%02X", storage_non_biquadvalues[i]);
 		printf(" chksum_error=%u\n", store_chksum_error - before);
+	} else if (!strncmp(l, "#store_loop=", 12)) {  /* N passes of store_mainloop (8 Hz): in which was stored */
+		static uint8_t before[sizeof at24];
+		printf("@store_loop:");
+		for (int i = 1, n = atoi(l + 12); i <= n; i++) {
+			memcpy(before, at24, sizeof at24);
+			store_mainloop();
+			if (memcmp(before, at24, sizeof at24))
+				printf(" %d", i);
+		}
+		printf("\n");
 	} else if (!strncmp(l, "#store_save=", 12)) {
 		store_preset = (uint8_t)atoi(l + 12);
 		store_save_values_all();
@@ -565,6 +584,7 @@ static int sim_reset;
 
 void mcu_reset_delayed(void)
 {
+	store_flush();  /* as power.c */
 #ifdef SIM
 	sim_reset = 1;
 	return;
@@ -659,7 +679,6 @@ static const char *const sim_board[] = {
 };
 #include "factory.h"
 #include "ir.h"
-#include "limiter.h"
 #include "loopcall.h"
 #include "sd.h"
 #include "supply.h"

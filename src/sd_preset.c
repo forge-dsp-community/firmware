@@ -150,8 +150,7 @@ void sd_preset_load_init(void)
 		log_event(LOG_INFO, LOGM_PRESET, LOGE_PRESET_SD, i, 0);  /* PORT (#60) */
 		store_save_values_all();
 		buart_channel = ch;
-		storage_flags = 0;
-		storage_flags_check = 0;
+		store_discard();
 	}
 	store_preset = 0xFF;  /* PORT: let MODC load the selected preset (see above) */
 }

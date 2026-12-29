@@ -309,6 +309,151 @@ class StoreTest(unittest.TestCase):
             changed = [i for i in range(65536) if res[i] != img[i]]
             self.assertTrue(all(target <= i < target + fs for i in changed), f)
 
+    # --- gui #55: stored once, after a quiet time (STORE_QUIET_TICKS = 6 passes at 8 Hz)
+
+    START = ["#preset_load=0", "#store_loop=20"]  # nothing pending afterwards
+
+    def out_vol(self, flavour, img, preset, ch=1):
+        base = table_words(flavour, "data_store_addr_values")[preset]
+        return img[base + consts(flavour, "STORAGE_VOL_OUT_BASE")[0] - 1 + ch - 1]
+
+    def presets(self, flavour):
+        """every preset with defaults and its own level of output 1: 200 + preset"""
+        lines = []
+        for p in range(4):
+            lines += [f"1|set.1 preset.erase={p}", f"#preset_load={p}", f"1|set.1 gain.out.1={200 + p}",
+                      "#store_loop=20"]
+        _, img = self.run_at24(flavour, b"\xff" * 65536, lines, out=True)
+        self.assertEqual([self.out_vol(flavour, img, p) for p in range(4)], [200, 201, 202, 203], flavour)
+        return img
+
+    def loops(self, out):
+        return [l.split(":")[1].split() for l in out.splitlines() if l.startswith("@store_loop:")]
+
+    def test_store_once_after_the_last_change(self):
+        for f in FLAVOURS:
+            img = self.presets(f)
+            # one change; a slow move (one step per 3 passes); a fast one (135 steps, 5 per pass)
+            slow = [l for v in range(50, 70) for l in (f"1|set.1 gain.out.1={v}", "#store_loop=3")]
+            fast = [l for v in range(135) for l in [f"1|set.1 gain.out.1={v}"] + ["#store_loop=1"] * (v % 5 == 4)]
+            for move, last in ((["1|set.1 gain.out.1=99"], 99), (slow[:-1], 69), (fast[:-1], 134)):
+                out, res = self.run_at24(f, img, self.START + move + ["#store_loop=300"], out=True)
+                got = self.loops(out)
+                self.assertEqual(got[0], [], f)
+                self.assertTrue(all(g == [] for g in got[1:-1]), f)  # nothing while it moves
+                self.assertEqual(got[-1], ["6"], f)                  # once, a fixed time after the end
+                self.assertEqual(self.out_vol(f, res, 0), last, f)
+
+    def test_store_256_changes_are_not_lost(self):
+        """the 8-bit change counter of the original wrapped to 0 = nothing to store"""
+        f = "V40-96ELN"
+        move = [f"1|set.1 gain.out.1={v % 200}" for v in range(256)]
+        out, res = self.run_at24(f, self.presets(f), self.START + move + ["#store_loop=300"], out=True)
+        self.assertEqual(self.loops(out)[-1], ["6"])
+        self.assertEqual(self.out_vol(f, res, 0), 55)
+
+    def test_change_reaches_the_dsp_before_the_store(self):
+        f = "V40-96ELN"
+        out, res = self.run_at24(f, self.presets(f), ["#i2cdsp=1,68", "#i2cdsp=2,68", "#i2cdsp=2,6A", "#dsp_detect"] +
+                                 self.START + ["#i2clog=1", "1|set.1 gain.out.1=99", "#i2clog=0"], out=True)
+        log = out.split("@store_loop:")[1]
+        self.assertRegex(log, r"@i2c\d: S 6[8A] ")   # written to a DSP by the command itself
+        self.assertNotIn(" A8 ", log)                # and not to the preset EEPROM
+
+    def test_pending_change_and_preset_change(self):
+        f = "V40-96ELN"
+        img = self.presets(f)
+        change = self.START + ["1|set.1 gain.out.1=99"]
+        vols = lambda res: [self.out_vol(f, res, p) for p in range(4)]
+        # another preset: the change stays in the one that is left, nothing leaks into the new one
+        switch = ["#events_init", "#modc_init"]
+        _, res = self.run_at24(f, img, switch + change + ["1|set.1 preset.loaded=2"] + ["#modc"] * 3 +
+                               ["#store_loop=20"], out=True)
+        self.assertEqual(vols(res), [99, 201, 202, 203])
+        # copy: the copy holds the change
+        _, res = self.run_at24(f, img, change + ["1|set.1 preset.copy=3", "#store_loop=20"], out=True)
+        self.assertEqual(vols(res), [99, 201, 202, 99])
+        # erase another preset: the change is kept
+        _, res = self.run_at24(f, img, change + ["1|set.1 preset.erase=3", "#store_loop=20"], out=True)
+        self.assertEqual(vols(res)[:3], [99, 201, 202])
+        # erase the loaded one: the change does not come back
+        _, res = self.run_at24(f, img, change + ["1|set.1 preset.erase=0", "#store_loop=20"], out=True)
+        self.assertEqual(self.out_vol(f, res, 0), consts(f, "STORE_VOL_OUT_DEFAULT")[0])
+
+    def test_pending_change_and_restart(self):
+        """system.boot (also the way into the bootloader for an update) and the shutdown block"""
+        f = "V40-96ELN"
+        img = self.presets(f)
+        change = self.START + ["1|set.1 gain.out.1=99"]
+        out, res = self.run_at24(f, img, change + ["1|set.1 system.boot=1"], out=True)
+        self.assertIn("@reset", out)
+        self.assertEqual(self.out_vol(f, res, 0), 99)
+        s2 = table_bytes(f, "modc_sets_default")[32 + 31]
+        out, res = self.run_at24(f, img, ["#events_init", "#modc_init"] + self.START +
+                                 ["#pin=PIN_CPU_POWER_CTRL_IN,0", "#events_poll"] + ["#modc"] * (s2 + 3) +
+                                 ["1|set.1 gain.out.1=99", "#ms=6000", "#modc"], out=True)
+        self.assertIn("@shutdown:", out)
+        self.assertEqual(self.out_vol(f, res, 0), 99)
+
+
+    # --- #106: erasing a preset that is not loaded leaves the loaded one alone
+
+    ERASE_BASE = ["1|set.1 preset.erase=0", "#preset_load=0", "1|set.1 gain.out.1=99", "1|set.1 gain.out.2=88",
+                  "1|set.1 delay.1=77"] + ["#mainloop"] * 20
+
+    def frame_of(self, flavour, img, preset):
+        """the values frame of a preset without its checksum"""
+        cb, = consts(flavour, "STORAGE_CHKSUM_BASE")
+        base = table_words(flavour, "data_store_addr_values")[preset]
+        return img[base:base + cb - 1]
+
+    def test_erase_of_another_preset_keeps_the_loaded_values(self):
+        for f in FLAVOURS:
+            vout, dflt = consts(f, "STORAGE_VOL_OUT_BASE", "STORE_VOL_OUT_DEFAULT")
+            _, ref = self.run_at24(f, b"\xff" * 65536, self.ERASE_BASE, out=True)
+            want = bytearray(self.frame_of(f, ref, 0))
+            self.assertEqual(list(want[vout - 1:vout + 1]), [99, 88], f)
+            out, res = self.run_at24(f, b"\xff" * 65536, self.ERASE_BASE + [
+                "1|set.1 preset.erase=2", "1|get.1 gain.out.1", "1|get.1 preset.loaded",
+                "1|set.1 gain.out.3=55"] + ["#mainloop"] * 20, out=True)
+            self.assertIn("gain.out.1=99", out, f)
+            self.assertIn("preset.loaded=0", out, f)
+            want[vout + 1] = 55  # the next change stores the whole frame: only this value differs
+            self.assertEqual(self.frame_of(f, res, 0), bytes(want), f)
+            self.assertEqual(self.frame_of(f, res, 2)[vout - 1], dflt, f)  # and the other one is erased
+
+    def test_erase_of_another_preset_keeps_a_change_not_stored_yet(self):
+        for f in FLAVOURS:
+            vout, dflt = consts(f, "STORAGE_VOL_OUT_BASE", "STORE_VOL_OUT_DEFAULT")
+            _, res = self.run_at24(f, b"\xff" * 65536, self.ERASE_BASE + [
+                "1|set.1 gain.out.1=111", "1|set.1 preset.erase=2"] + ["#mainloop"] * 20, out=True)
+            self.assertEqual(list(self.frame_of(f, res, 0)[vout - 1:vout + 1]), [111, 88], f)
+            self.assertEqual(self.frame_of(f, res, 2)[vout - 1], dflt, f)
+
+    def test_erase_of_another_preset_keeps_an_input_that_is_not_stored(self):
+        """modc_mux_i sets the input in RAM only: #store_set stands for it"""
+        for f in FLAVOURS:
+            mux, = consts(f, "STORAGE_MUX_BASE")
+            _, res = self.run_at24(f, b"\xff" * 65536, self.ERASE_BASE + [
+                f"#store_set={mux},3", "1|set.1 preset.erase=2", "1|set.1 gain.out.3=55"] + ["#mainloop"] * 20, out=True)
+            self.assertEqual(self.frame_of(f, res, 0)[mux - 1], 3, f)
+
+    def test_erase_without_a_loaded_preset(self):
+        for f in FLAVOURS:
+            vout, dflt = consts(f, "STORAGE_VOL_OUT_BASE", "STORE_VOL_OUT_DEFAULT")
+            _, before = self.run_at24(f, b"\xff" * 65536, self.ERASE_BASE, out=True)
+            _, res = self.run_at24(f, before, ["#store_init", "1|set.1 preset.erase=2"], out=True)
+            self.assertEqual(self.frame_of(f, res, 0), self.frame_of(f, before, 0), f)
+            self.assertEqual(self.frame_of(f, res, 2)[vout - 1], dflt, f)
+
+    def test_erase_of_the_loaded_preset_resets_its_values(self):
+        for f in FLAVOURS:
+            vout, dflt = consts(f, "STORAGE_VOL_OUT_BASE", "STORE_VOL_OUT_DEFAULT")
+            out, res = self.run_at24(f, b"\xff" * 65536, self.ERASE_BASE + [
+                "1|set.1 gain.out.1=111", "1|set.1 preset.erase=0", "1|get.1 gain.out.1"] + ["#mainloop"] * 20, out=True)
+            self.assertIn(f"gain.out.1={dflt}", out, f)
+            self.assertEqual(list(self.frame_of(f, res, 0)[vout - 1:vout + 1]), [dflt, dflt], f)
+
 
 @unittest.skipUnless(all(available(f) for f in FLAVOURS), "native harness not built")
 class ExpanderTest(unittest.TestCase):
@@ -586,7 +731,7 @@ class Tas3108Test(unittest.TestCase):
         self.assertIn("@dsp_restart: hw=003F flag=255 restarted=0", out)    # all found: no reset
         self.assertNotIn("@soft_reset", out)
         # a core that answers but reports an error state (program not loaded): restart once as well
-        out, _ = self.run_dsp(f, image(f), {}, ["#i2cdev=1,68", "#i2cdev=2,68", "#i2cdev=2,6A,5=255", "#dsp_eeprom=1",
+        out, _ = self.run_dsp(f, image(f), {}, ["#i2cdev=1,68", "#i2cdev=2,68", "#i2cdev=2,6A,5=FF", "#dsp_eeprom=1",
                                                 "#dsp_eeprom=2", "#dsp_eeprom=3", "#dsp_detect", "#dsp_restart"])
         self.assertIn("@soft_reset", out)
         self.assertIn("@dsp_restart: hw=003F flag=1 restarted=0", out)
@@ -595,13 +740,13 @@ class Tas3108Test(unittest.TestCase):
         """#57: get system.hardware.dsp.1/.2 = what the cores reported in this start / before the restart."""
         f = "V41-96ELN-3"
         out, _ = self.run_dsp(f, image(f), {}, ["1|get.1 system.hardware.dsp.2", "#i2cdev=1,68", "#i2cdev=2,68",
-                                                "#i2cdev=2,6A,5=255", "#dsp_eeprom=1", "#dsp_eeprom=2",
+                                                "#i2cdev=2,6A,5=FF", "#dsp_eeprom=1", "#dsp_eeprom=2",
                                                 "#dsp_eeprom=3", "#dsp_detect", "1|get.1 system.hardware.dsp.1",
                                                 "#dsp_restart", "1|get.1 system.hardware.dsp.2",
                                                 "1|get.1 system.hardware.dsp.3"])
         self.assertIn("system.hardware.dsp.2=[0]", out)   # nothing kept yet
-        # empty EEPROMs: every core rewritten once and read back correctly; core 3 state byte 1 = 0x55
-        core3 = "[1,1,1,0,0,0,85,0,0,0,0,0]"
+        # empty EEPROMs: every core rewritten once and read back correctly; core 3 state byte 1 = 0xFF
+        core3 = "[1,1,1,0,0,0,255,0,0,0,0,0]"
         rec = f"[1,[1,1,1,0,0,0,0,0,0,0,0,0],[1,1,1,0,0,0,0,0,0,0,0,0],{core3},[0,0,0,0,0],[0,0,0,0,0]]"
         self.assertIn("system.hardware.dsp.1=" + rec, out)
         self.assertIn("system.hardware.dsp.2=" + rec, out)
@@ -1576,7 +1721,9 @@ class SystemMuteTest(LinesMixin, unittest.TestCase):
     def test_which_commands_mute(self):
         f = "V40-96ELN"
         quiet = ["1|set.1 system.baud.usb=32", "1|set.1 system.sd.close=0", "1|set.1 system.errors=0",
-                 "1|set.1 system.timing=0", "1|set.1 system.kmh=10"]
+                 "1|set.1 system.timing=0", "1|set.1 system.kmh=10",
+                 "1|set.1 system.dsp.limiter.1=-60", "1|set.1 system.dsp.limiter.attack=5",
+                 "1|set.1 system.dsp.limiter.release=200"]
         loud = ["1|set.1 system.debug.hide=0", "1|set.1 system.sd.restore.1=0"]
         cmds = BiquadCmdTest.PRE + ["#mainloop"] * 300
         for c in quiet + loud:
@@ -1936,13 +2083,27 @@ class EventTest(LinesMixin, unittest.TestCase):
         f = "V41-96ELN-3"
         r1, r2, r3, r4 = consts(f, "EVENTS_FIELD_SPDIF_REC_1", "EVENTS_FIELD_SPDIF_REC_2",
                                 "EVENTS_FIELD_SPDIF_REC_3", "EVENTS_FIELD_SPDIF_REC_4")
-        out = self.lines(f, ["#i2cdev=1,20,122=0", "#i2cdev=1,22,122=0", "#spdif_init", "#events_init"] +
+        out = self.lines(f, ["#i2cdev=1,20,7A=0", "#i2cdev=1,22,7A=0", "#spdif_init", "#events_init"] +
                          ["#events_spdif"] * 6 + [f"#event?{n}" for n in (r1, r2, r3, r4)] + ["#regs=1,22,8"])
         vals = [l.split(":")[1].split(",")[0] for l in out if l.startswith("@event")]
         self.assertEqual(vals, ["1", "1", "1", "1"])  # silence register 0: valid PCM on every input
         regs = bytes.fromhex([l for l in out if l.startswith("@regs:")][0][6:])
         # 6 steps: mux 1(->5 over I2S),2,3,4,0,1(->5): ends on RX5
         self.assertEqual(regs[4] & 0x07, 0x05)
+
+
+@unittest.skipUnless(all(available(f) for f in FLAVOURS), "native harness not built")
+class EramMemoryTest(unittest.TestCase):
+    """system.hardware.memory.eram (#100): every cell is written, also on the PCB 3.0 layout."""
+
+    def test_every_cell_is_tested(self):
+        f = "V40-96ELN"
+        for si5338 in ([], ["#si5338"]):   # "#si5338" without the chip: 96ELN PCB 3.0 (#69)
+            p, ee = run(f, si5338 + ["1|set.1 system.hardware.memory.eram"], eeprom=image(f), want_eeprom=True)
+            self.assertIn("system.hardware.memory.eram=ok(&HF0)", p.stdout, p.stderr)
+            # below 0x0F00 (the kept values) only the flag of the factory reset differs from the last pattern
+            other = [hex(a) for a in range(2, 0x0F00) if ee[a] != 0xF0]
+            self.assertLessEqual(len(other), 3, (si5338, other[:40]))   # flag, fine tune (2 bytes)
 
 
 @unittest.skipUnless(all(available(f) for f in FLAVOURS), "native harness not built")
@@ -2524,6 +2685,19 @@ class SdPresetTest(unittest.TestCase):
             self.assertEqual(list(o[av[0] + vout - 1:av[0] + vout + 1]), [111, 122], f)  # saved to preset 0
             self.assertEqual(list(o[av[1] + vout - 1:av[1] + vout + 1]), [99, 122], f)   # and preset 1
             self.assertIn(b"11.11.26 18:30:00", ee, f)                  # date stored in the EEPROM
+
+    def test_pending_change_and_backup(self):
+        """gui #55: a backup holds a change that was not stored yet; after a restore the restart does
+        not write a pending change over the restored preset"""
+        f = "V40-96ELN"
+        a = table_words(f, "data_store_addr_values")[0] + consts(f, "STORAGE_VOL_OUT_BASE")[0] - 1
+        pre = ["1|set.1 preset.erase=0", "#preset_load=0", "#store_loop=20", "#sd_card=1", "#sd_init"]
+        out, _, o = self.run_sd(f, [], pre + ["1|set.1 gain.out.1=111", "1|set.1 system.sd.backup.preset=2",
+                                              "1|set.1 gain.out.1=99", "1|set.1 system.sd.restore.preset=2"],
+                                at24=b"\xff" * 65536)
+        self.assertIn("system.sd.backup.preset ok", out)
+        self.assertIn("@reset", out)
+        self.assertEqual(o[a], 111)
 
     def test_diagnostics(self):
         """get system.sd / system.sd.files (read-only); a card inserted later is mounted on request"""
@@ -3520,14 +3694,12 @@ class LimiterCmdTest(LinesMixin, unittest.TestCase):
                                         "1|set.1 system.dsp.limiter.release=0", "1|set.1 system.dsp.limiter.x=1"])
         text = "\n".join(out)
         t = 10 ** (-6.0 / 20)
-        # output 1 = DO3 of core 3 (0x6A): subaddress 0xF2 = [1/T, T]
-        self.assertIn([self.w523(1 / t), self.w523(t)], self.writes(out, "6A", 0xF2))
-        self.assertIn([0x00800000, 0x00800000], self.writes(out, "68", 0xF2))      # output 5 off
+        # output 1 = DO3 of core 3 (0x6A): subaddress 0xF2 = [1 - T]
+        self.assertEqual(self.writes(out, "6A", 0xF2), [[0x00800000 - int(t * (1 << 23))]])
         rel = 1 - math.exp(-1000 / (100 * 96000))
         att = math.exp(-10000 / (1 * 96000))
-        shared3, shared2 = self.writes(out, "6A", 0xF4)[-1], self.writes(out, "68", 0xF4)[-1]
+        shared3 = self.writes(out, "6A", 0xF4)[-1]
         self.assertAlmostEqual(shared3[0], self.w523(att), delta=1)                   # core 3 limits: attack (to523 truncates)
-        self.assertEqual(shared2[0], 0x00800000)                                     # core 2 all off: transparent
         self.assertEqual(shared3[1] + shared3[2], 0x00800000)                        # 1 - rel + rel = 1 exactly
         self.assertAlmostEqual(shared3[2], self.w523(rel), delta=1)
         self.assertIn("system.dsp.limiter=[-60,0,0,0,0,0,0,0]", text)
@@ -3536,6 +3708,38 @@ class LimiterCmdTest(LinesMixin, unittest.TestCase):
         self.assertIn("system.dsp.limiter.release=100", text)
         self.assertEqual(text.count("command out of range"), 3)
         self.assertIn("system.dsp.limiter.x unknown command", text)
+
+    def test_change_writes_only_what_it_affects(self):
+        """#108: the outputs play during a change. Order of the writes: attack before the first threshold of
+        a core and after its last one"""
+        def subs(prepare, cmd):
+            out = self.lines("V40-96ELN", self.PRE + prepare + ["#i2clog=1", cmd, "#i2clog=0"])
+            return [tuple(m.groups()) for l in out if l.startswith("@i2c2:") and "Sr" not in l
+                    for m in [re.search(r"S (6[8A]) (F[0-4]) ", l)] if m]
+        s = "1|set.1 system.dsp.limiter."
+        self.assertEqual(subs([], s + "1=-60"), [("6A", "F4"), ("6A", "F2")])               # first of core 3
+        self.assertEqual(subs([s + "1=-60"], s + "1=-65"), [("6A", "F2")])                  # dragging
+        self.assertEqual(subs([s + "1=-60"], s + "2=-65"), [("6A", "F3")])
+        self.assertEqual(subs([s + "1=-60"], s + "5=-60"), [("68", "F4"), ("68", "F2")])    # first of core 2
+        self.assertEqual(subs([s + "1=-60"], s + "1=0"), [("6A", "F2"), ("6A", "F4")])      # last of core 3
+        self.assertEqual(subs([s + "1=-60", s + "2=-60"], s + "1=0"), [("6A", "F2")])
+        self.assertEqual(subs([s + "1=-60"], s + "attack=5"), [("68", "F4"), ("6A", "F4")])
+        self.assertEqual(subs([s + "1=-60"], s + "release=50"), [("68", "F4"), ("6A", "F4")])
+        self.assertEqual(subs([s + "1=-60"], s + "1=-250"), [])                             # out of range
+
+    def test_start_writes_all(self):
+        """after a restart every stored value is in the DSP; a core without a threshold is transparent"""
+        f = "V40-96ELN"
+        _, ee = run(f, self.PRE + ["1|set.1 system.dsp.limiter.1=-60"], want_eeprom=True)
+        p, _ = run(f, self.PRE + ["#i2clog=1", "#limiter_apply", "#i2clog=0"], eeprom=ee, want_eeprom=True)
+        out = p.stdout.splitlines()
+        t = 10 ** (-6.0 / 20)
+        for sub in range(0xF0, 0xF4):
+            want = [0x00800000 - int(t * (1 << 23))] if sub == 0xF2 else [0]
+            self.assertEqual(self.writes(out, "6A", sub), [want], hex(sub))
+            self.assertEqual(self.writes(out, "68", sub), [[0]], hex(sub))
+        self.assertLess(self.writes(out, "6A", 0xF4)[0][0], 0x00800000)
+        self.assertEqual(self.writes(out, "68", 0xF4)[0][0], 0x00800000)
 
     def test_stored_and_not_on_v30_96ln(self):
         f = "V40-96ELN"

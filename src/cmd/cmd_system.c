@@ -252,15 +252,18 @@ static void hex2s(char *p, uint8_t b)
 	p[1] = h[b & 15];
 }
 
+/* #100: the test addresses the cells themselves (eram_hw_*), not through eram_at(): on the 96ELN with
+ * PCB 3.0 that shift would test 33 bytes twice and leave the last 33 untested */
 static void mem_pass(uint8_t v)
 {
 	uint16_t e = 0;
 	for (uint16_t w = 0; w <= BAS_MCU_ERAM_SIZE; w++) {
-		eram_wb(w, v);
+		if (eram_hw_read(w) != v)
+			eram_hw_write(w, v);
 		watchdog_kick();
 	}
 	for (uint16_t w = 0; w <= BAS_MCU_ERAM_SIZE; w++) {
-		uint8_t r = eram_rb(w);
+		uint8_t r = eram_hw_read(w);
 		if (r != v) {
 			e++;
 			char t[40] = "error@addr[&H";
@@ -916,7 +919,7 @@ static const sys_fn sys_set_fn[] PROGMEM = { SYS_SET(SYS_FN) };
  * that do not touch the audio path keep the sound: the USB rate (the app and the GUI switch it on every
  * connect, the sound dropped for 1.2 s), the card file commands (reading the log or a backup chopped
  * the sound into 1.2 s pieces), the error counters and the timings. sd.restore rewrites the tuning and
- * still mutes. */
+ * still mutes. The limiter is set by ear (#108): dragging a value kept the outputs silent. */
 static uint8_t system_set_mutes(void)
 {
 	uint16_t w2 = req_w(cmd_req_word_two), w3 = req_w(cmd_req_word_three);
@@ -925,6 +928,7 @@ static uint8_t system_set_mutes(void)
 	if (w2 == 0x7364 && w3 != 0x7265) return 0;     /* sd.*, not sd.restore */
 	if (w2 == 0x6572 || w2 == 0x7469) return 0;     /* errors, timing */
 	if (w2 == 0x6E75) return 0;                     /* number */
+	if (w2 == 0x6473 && w3 == 0x6C69) return 0;     /* dsp.limiter (#108) */
 	if (w2 == 0x7370 && w3 == 0x686F) return 0;     /* spdif.hold (#95): only the scan of (22) */
 	return 1;
 }

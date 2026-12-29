@@ -2,7 +2,7 @@
  * PORT extension (#58): output limiter in the DSP (cores 3 and 2, tools/dsp_limiter.py).
  * Thresholds per output in tenths of dBFS (0 = off, down to -240), attack in tenths of ms,
  * release in ms; stored in the EEPROM (0x0F30, per device, not per preset) and written to the
- * DSP at the start and on every change.
+ * DSP at the start; a change writes only the coefficients it affects, without a mute (#108).
  */
 #ifndef LIMITER_H_
 #define LIMITER_H_
