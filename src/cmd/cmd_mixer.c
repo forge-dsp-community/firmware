@@ -52,7 +52,7 @@ static void cmd_set_mixer_value(void)
 	case 0xFF:  /* mux */
 		SV(BAS_STORAGE_MUX_BASE, a) = (uint8_t)cmd_reg_var_integers[1];
 		cmd_answer_ok();
-		storage_flags++;
+		store_changed();
 		api_publish_in_input();  /* PORT: events 45..48 (#23) */
 		break;
 	default:
@@ -62,7 +62,7 @@ static void cmd_set_mixer_value(void)
 			store_mix_changed |= 1UL << BAS_LOOKUP_B(data_flow_mix_can_change, b);
 		SV(BAS_STORAGE_MIX_BASE, (uint16_t)((a - 1) * BAS_FLOW_MIX_MAX_POS_FRAME + b)) = (uint8_t)cmd_reg_var_integers[1];
 		cmd_answer_ok();
-		storage_flags++;
+		store_changed();
 	}
 }
 
@@ -76,7 +76,7 @@ static void cmd_set_mixer_position(void)
 	} else {
 		cmd_answer_ok();
 		api_set_mix_position((uint8_t)v);
-		storage_flags++;
+		store_changed();
 	}
 }
 

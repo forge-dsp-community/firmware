@@ -40,6 +40,7 @@ void cmd_set_preset(void)
 		cmd_answer_ok();
 		if (store_preset == (uint8_t)v)
 			modc_chk_affect();
+		store_flush();  /* PORT (gui #55): erasing overwrites the frame in RAM */
 		preset = store_preset;
 		store_preset = (uint8_t)v;
 		store_erase_preset();

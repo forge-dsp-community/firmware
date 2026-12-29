@@ -115,6 +115,7 @@ void hw_check_dsp_watch(void)
 	watch_same = 0;
 	hw_dsp_watch_trips++;
 #ifdef __AVR__
+	store_flush();  /* PORT (gui #55) */
 	log_event(LOG_ERROR, LOGM_SYS, LOGE_SYS_DSP_RESTART, 0xF1, 1);  /* p1 0xF1: by the watch */
 	log_mainloop();
 	mcu_reset();
