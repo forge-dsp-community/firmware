@@ -746,8 +746,8 @@ class Tas3108Test(unittest.TestCase):
                                                 "1|get.1 system.hardware.dsp.3"])
         self.assertIn("system.hardware.dsp.2=[0]", out)   # nothing kept yet
         # empty EEPROMs: every core rewritten once and read back correctly; core 3 state byte 1 = 0x55
-        core3 = "[1,1,1,0,0,0,85,0,0,0,0,0]"
-        rec = f"[1,[1,1,1,0,0,0,0,0,0,0,0,0],[1,1,1,0,0,0,0,0,0,0,0,0],{core3},[0,0,0,0,0],[0,0,0,0,0]]"
+        core3 = "[1,1,1,0,0,0,85,0,0,0,0,0,0]"
+        rec = f"[1,[1,1,1,0,0,0,0,0,0,0,0,0,0],[1,1,1,0,0,0,0,0,0,0,0,0,0],{core3},[0,0,0,0,0],[0,0,0,0,0]]"
         self.assertIn("system.hardware.dsp.1=" + rec, out)
         self.assertIn("system.hardware.dsp.2=" + rec, out)
         self.assertIn("system.hardware.dsp.3 command out of range", out)

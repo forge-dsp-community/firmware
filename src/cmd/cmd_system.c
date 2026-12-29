@@ -1359,6 +1359,8 @@ static void cmd_get_system_hardware_dsp_rec(uint8_t n)
 			out_bytes_rev(k->version);
 			out_chr(',');
 			out_u16(k->bus_cleared);  /* #58: bus freed after the EEPROM work */
+			out_chr(',');
+			out_u16(k->recovered);  /* #112: program load repeated with a freed bus */
 			out_chr(']');
 		}
 		for (uint8_t b = 1; b <= 2; b++) {
