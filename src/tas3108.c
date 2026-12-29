@@ -197,7 +197,7 @@ static void eeprom_copy_data(const struct dsp_def *d)
  * The cores cannot load their program then; free the bus (8 SCL pulses) before they start. */
 static void bus_release(const struct dsp_def *d, struct dsp_boot_core *r)
 {
-	/* PORT (#112): twi_stop only starts the STOP. Looking at SDA at once saw its low phase and cut it off */
+	/* PORT (#112): twi_stop only starts the STOP, SDA may still be low in it */
 	delay_ms(1);
 	if (twi_sda(d->bus) == 0) {
 		r->bus_cleared++;

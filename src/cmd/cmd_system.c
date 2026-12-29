@@ -252,15 +252,18 @@ static void hex2s(char *p, uint8_t b)
 	p[1] = h[b & 15];
 }
 
+/* #100: the test addresses the cells themselves (eram_hw_*), not through eram_at(): on the 96ELN with
+ * PCB 3.0 that shift would test 33 bytes twice and leave the last 33 untested */
 static void mem_pass(uint8_t v)
 {
 	uint16_t e = 0;
 	for (uint16_t w = 0; w <= BAS_MCU_ERAM_SIZE; w++) {
-		eram_wb(w, v);
+		if (eram_hw_read(w) != v)
+			eram_hw_write(w, v);
 		watchdog_kick();
 	}
 	for (uint16_t w = 0; w <= BAS_MCU_ERAM_SIZE; w++) {
-		uint8_t r = eram_rb(w);
+		uint8_t r = eram_hw_read(w);
 		if (r != v) {
 			e++;
 			char t[40] = "error@addr[&H";
