@@ -3688,7 +3688,7 @@ class LimiterCmdTest(LinesMixin, unittest.TestCase):
     def test_start_writes_all(self):
         """after a restart every stored value is in the DSP; a core without a threshold is transparent"""
         f = "V40-96ELN"
-        _, ee = run(f, self.PRE + ["1|set.1 system.dsp.limiter.1=-60"], want_eeprom=True)
+        _, ee = run(f, self.PRE + ["1|set.1 system.dsp.limiter.1=-60", "#store_loop=6"], want_eeprom=True)
         p, _ = run(f, self.PRE + ["#i2clog=1", "#limiter_apply", "#i2clog=0"], eeprom=ee, want_eeprom=True)
         out = p.stdout.splitlines()
         t = 10 ** (-6.0 / 20)
@@ -3699,9 +3699,32 @@ class LimiterCmdTest(LinesMixin, unittest.TestCase):
         self.assertLess(self.writes(out, "6A", 0xF4)[0][0], 0x00800000)
         self.assertEqual(self.writes(out, "68", 0xF4)[0][0], 0x00800000)
 
+    def test_stored_once_after_the_last_change(self):
+        """#109: a move plays at once and is stored once, after the quiet time; a restart, a backup and a
+        preset change store before"""
+        f, s = "V40-96ELN", "1|set.1 system.dsp.limiter."
+        area = lambda ee: list(ee[0x0F30:0x0F3D])
+        stored = [0x4C, 0, 0, 20, 0, 0, 0, 0, 0, 1, 0, 100, 0]
+        pre = self.PRE + ["#preset_load=0", "#store_loop=20"]
+        move = [l for v in range(-55, -105, -5) for l in (s + f"3={v}", "#store_loop=5")]
+        for tail, want in (([], [0xFF] * 13), (["#store_loop=1"], stored), (["1|set.1 system.boot=1"], stored),
+                           (["1|set.1 preset.erase=0"], [0xFF] * 13),            # discards the frame only
+                           (["1|set.1 preset.erase=0", "#store_loop=6"], stored)):
+            p, ee = run(f, pre + move + tail, want_eeprom=True)
+            self.assertEqual(area(ee), want, tail)
+        # the values are read back and complete while they wait, also the ones stored earlier
+        base = pre + [s + "1=-60", s + "attack=5", s + "release=250", "#store_loop=6"]
+        p, ee = run(f, base + [s + "2=-30", "1|get.1 system.dsp.limiter", "1|get.1 system.dsp.limiter.attack",
+                               "1|get.1 system.dsp.limiter.release"], want_eeprom=True)
+        self.assertIn("system.dsp.limiter=[-60,-30,0,0,0,0,0,0]", p.stdout)
+        self.assertIn("system.dsp.limiter.attack=5", p.stdout)
+        self.assertIn("system.dsp.limiter.release=250", p.stdout)
+        self.assertEqual(area(ee), [0x4C, 12, 0, 0, 0, 0, 0, 0, 0, 5, 0, 250, 0])
+
     def test_stored_and_not_on_v30_96ln(self):
         f = "V40-96ELN"
-        p, ee = run(f, self.PRE + ["1|set.1 system.dsp.limiter.8=-125", "1|set.1 system.dsp.limiter.release=250"],
+        p, ee = run(f, self.PRE + ["1|set.1 system.dsp.limiter.8=-125", "1|set.1 system.dsp.limiter.release=250",
+                                "#store_loop=6"],
                     want_eeprom=True)
         p2, _ = run(f, self.PRE + ["1|get.1 system.dsp.limiter", "1|get.1 system.dsp.limiter.release"], eeprom=ee,
                     want_eeprom=True)

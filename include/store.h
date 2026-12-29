@@ -20,11 +20,13 @@ void at24c512_detect(void);         /* libs/eeprom/at24c512/init.bas */
 void store_init(void);              /* libs/store/init.bas */
 /* PORT (gui #55): the values frame is stored once, STORE_QUIET_TICKS passes of store_mainloop (8 Hz,
  * 0.6 to 0.75 s) after the last change. Whoever changes store_preset, reads or rewrites the preset
- * EEPROM or restarts the MCU calls store_flush first. */
+ * EEPROM or restarts the MCU calls store_flush first. The limiter values (#109, device EEPROM) wait for
+ * the same quiet time. */
 #define STORE_QUIET_TICKS 6
 void store_changed(void);           /* a value of the frame changed (it already plays) */
-void store_flush(void);             /* store a pending change now */
-void store_discard(void);           /* forget a pending change: the frame is stored or replaced */
+void store_changed_limiter(void);   /* a limiter value changed (it already plays) */
+void store_flush(void);             /* store all pending changes now */
+void store_discard(void);           /* forget a pending change of the frame: it is stored or replaced */
 void store_load_values_all(void);
 void store_load_values_checked(void);  /* the same, read again on a checksum error */
 void store_save_values_all(void);
