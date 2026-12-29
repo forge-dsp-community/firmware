@@ -27,10 +27,10 @@ Alle: ATxmega256A3U, interner 32-MHz-Takt.
 
 **Stand:** Der Funktionsumfang des Originals ist portiert: komplettes Textprotokoll, Register und EEPROM-Layout,
 Presets, Biquads, Mixer, Delays, MODC-Steuerblöcke, Events, ADC/Temperatur, IR-Empfänger und die Einschaltsequenz
-aller Bausteine. Nativ getestet für alle 7 Varianten (über 160 Protokolltests, dazu die DSP-Programme im
+aller Bausteine. Nativ getestet für alle 7 Varianten (über 200 Protokolltests, dazu die DSP-Programme im
 Simulator); auf einem Forge 96ELN (PCB 4.0) im Dauertest und im Fahrzeug: Start auf der Abstimmung des Originals ohne
-Werks-Reset, Biquad-Koeffizienten bitgenau, Audioweg gemessen (#49), Hörtest im Auto bestanden. Aktuelles Release:
-**[2.9.1](https://github.com/forge-dsp-community/firmware/releases/latest)** (Versionsnummern bewusst oberhalb der
+Werks-Reset, Biquad-Koeffizienten bitgenau, Audioweg gemessen (#49), Hörtest im Auto bestanden. Aktuelle Version:
+**[neuestes Release](https://github.com/forge-dsp-community/firmware/releases/latest)** (Versionsnummern bewusst oberhalb der
 letzten BASCOM-Firmware 1.11.6000). Remote-Out ist wie im Original aktiv, mit angeschlossener Endstufe aber noch nicht
 geprüft. Fahrplan in den GitHub-Issues.
 
