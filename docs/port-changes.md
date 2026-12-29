@@ -101,6 +101,7 @@ Alle betreffen Fehlerpfade oder Werte außerhalb des gültigen Bereichs. Gültig
 | `mixer.1.2` (fehlendes Pfadelement) überschreibt die Eingangswahl von Position 1 | alle drei Elemente müssen Zahlen sein | |
 | Biquad-Grenzwerttabellen werden für Wert 7/8 hinter dem Tabellenende gelesen; `biquad.CH.0` adressiert den letzten Biquad des vorherigen Kanals | nur Werte 2–6, Biquad 0 abgelehnt | |
 | `preset.copy` ohne geladenes Preset kopiert von einer ungültigen Adresse | abgelehnt | |
+| `preset.erase=N` für ein anderes als das geladene Preset setzt auch dessen Werte im Arbeitsspeicher auf Vorgabe; die nächste Änderung (z. B. ein Fader) speichert sie, Pegel, Mixer, Mute, Polarität und Delays des geladenen Presets sind weg | das geladene Preset bleibt unverändert, auch eine noch nicht gespeicherte Änderung | #106 |
 | MODC/IR/Event-Nummern 0 oder außerhalb des Arrays schreiben bzw. lesen vor/hinter die Arrays | abgelehnt bzw. 0 | |
 | Divisionen durch 0 in MODC limiter/calculator/gain und im Si5338-Teiler (Ergebnis undefiniert) | definiertes Ergebnis, Ausgang unverändert | |
 | `errorcount` schreibt bei voller Liste Index 0 (Byte vor der Liste im EEPROM) | verworfen | |
