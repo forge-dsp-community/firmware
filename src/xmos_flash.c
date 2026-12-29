@@ -1,7 +1,7 @@
 /*
  * PORT (#76): read access to the flash of the USB audio XMOS, see xmos_flash.h.
  * The original (libs/extender/usb-audio) has the same commands for its firmware update, which
- * no flavour builds (ext_usbaudio_incl_fw = 0). Here only reading so far.
+ * no flavour builds (ext_usbaudio_incl_fw = 0). Here reading, and writing only the config block.
  *
  *   get extender.usb.flash  -> [state,"MDID","JEDEC",SR]  state 0 ok, 1 microSD card inserted,
  *                              2 no answer (USB host at the audio port: the XMOS has the flash)
