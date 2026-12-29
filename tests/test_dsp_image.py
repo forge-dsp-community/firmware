@@ -313,7 +313,7 @@ class ChainTest(unittest.TestCase):
 
     def _run(self, words, coef, data, frames=120):
         r = random.Random(2)
-        state = {a: r.randrange(-(1 << 22), 1 << 22) for a in range(1022)}
+        state = {a: r.randrange(-(1 << 38), 1 << 38) for a in range(1022)}
         core = tas3108_sim.Core(words, coef, {**state, **data}, 1)
         rng = random.Random(3)
         return [core.frame([rng.randrange(-(1 << 23), 1 << 23) for _ in range(8)]) for _ in range(frames)]
@@ -376,7 +376,7 @@ class PoolTest(unittest.TestCase):
                 coef.update({c + k: 0 for k in range(1, 5)})
             off += n
         r = random.Random(2)
-        state = {a: r.randrange(-(1 << 22), 1 << 22) for a in range(1022)}
+        state = {a: r.randrange(-(1 << 38), 1 << 38) for a in range(1022)}
         core = tas3108_sim.Core(p.generate(lengths), coef, {**state, **data}, 1)
         rng = random.Random(3)
         return [core.frame([rng.randrange(-(1 << 23), 1 << 23) for _ in range(8)]) for _ in range(frames)]
@@ -413,7 +413,7 @@ class LimiterTest(unittest.TestCase):
     def run_block(self, amp, t_db, n=3000, f=1000.0, rate=96000.0, **kw):
         import math
         core = self.L.block_core(t_db=t_db, **kw)
-        fs = 1 << 31                            # CLP32 level of the simulator's data values
+        fs = tas3108_sim.FS
         g_addr = self.L.layout()["g0"]
         out, gains = [], []
         for i in range(n):
@@ -439,7 +439,7 @@ class LimiterTest(unittest.TestCase):
         core = self.L.block_core(t_db=-6.0)
         g = self.L.layout()["g0"]
         for i in range(200):                                              # loud, then silence
-            core.data[0x100] = (1 << 31) - 1 if i % 2 else -(1 << 31)
+            core.data[0x100] = tas3108_sim.FS - 1 if i % 2 else -tas3108_sim.FS
             core.frame([0] * 8)
         low = core.data[g]
         for i in range(2000):
@@ -456,7 +456,7 @@ class LimiterTest(unittest.TestCase):
         core.coef[self.L.layout()["att"]] = self.L.ONE // 2
         for i in range(2000):
             core.coef[o] = self.L.coefs((0, -1, -6, -6.5, -12)[i % 5])[0]   # each sample another one
-            w = int(0.2 * (1 << 31) * math.sin(2 * math.pi * 1234 * i / 96000))
+            w = int(0.2 * tas3108_sim.FS * math.sin(2 * math.pi * 1234 * i / 96000))
             core.data[0x100] = w
             core.frame([0] * 8)
             self.assertEqual(core.data[0x100], w, i)
@@ -479,7 +479,7 @@ class LimiterTest(unittest.TestCase):
                 core = self.L.block_core(t_db=-6, attack=att, release=rel)
                 core.coef[self.L.layout()["o0"]] = self.L.coefs(t_db)[0]
                 for i in range(5000):
-                    w = int(10 ** (-29.7 / 20) * (1 << 31) * math.sin(2 * math.pi * 1234 * i / 96000))
+                    w = int(10 ** (-29.7 / 20) * tas3108_sim.FS * math.sin(2 * math.pi * 1234 * i / 96000))
                     core.data[0x100] = w
                     core.frame([0] * 8)
                     self.assertEqual(core.data[0x100], w, (attack_ms, t_db, i))
@@ -489,7 +489,7 @@ class LimiterTest(unittest.TestCase):
         for sign in (1, -1):
             core = self.L.block_core(t_db=-6)
             for _ in range(50):
-                core.data[0x100] = sign * int(0.9 * (1 << 31))
+                core.data[0x100] = sign * int(0.9 * tas3108_sim.FS)
                 core.frame([0] * 8)
             self.assertLess(core.data[self.L.layout()["g0"]], 0.6 * self.L.ONE, sign)
 

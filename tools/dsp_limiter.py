@@ -48,7 +48,7 @@ DATA_STATE = 0x1D8      # default start of the 7 data words g0..g3, FS, -2 FS, e
 N_DATA = 7
 SUB_MIN = 0xF0         # the five subaddresses: the first free (kind 0) from here
 ONE = 1 << 23           # 1.0 in 5.23
-FS = 1 << 31            # full scale of a data word: where CLP32 clips
+FS = sim.FS            # full scale of a data word (2^39): where CLP32 clips
 
 
 def layout(base=COEF_BASE, dbase=DATA_STATE):

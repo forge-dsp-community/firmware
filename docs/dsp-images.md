@@ -138,6 +138,8 @@ Erste Befunde (V40-96ELN):
   α = 1/128 (`C_002` ≈ 0,0078, `C_004` ≈ 0,992 = 1 − α, Zustände D_16F–D_172), wieder 6 Bit nach rechts. Das Ergebnis
   schreibt er selbst als Verstärkung nach `C_008` (`ST(B,COEF,…)`) und multipliziert damit das verzögerte
   Eingangssignal (D_15D → D_14D). Ausgangspegel `sFA`–`sFD` in Kern 2/3 werden ebenso behandelt.
+- Audio im 48-Bit-Datenwort: Vollaussteuerung ist 2^39 (8 Schutzbits oben, 8 Rauschbits unten, SLEU067A; am Gerät
+  gemessen, #51, #108). Dort begrenzt `CLP32`. Der Simulator rechnet seit #108 ebenso, vorher mit 2^31.
 - Biquad: fünf Multiplikationen mit Akkumulation in der Reihenfolge b2, b1, b0, a1, a2 (Direktform I, Zustände im
   Datenspeicher), z. B. ab 0x1D0 für `s1F`.
 

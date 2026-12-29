@@ -18,6 +18,9 @@ Timing model (as tas3108_flow.py, consistent with SLEU067A and the Forge biquad 
     previous DLYO value;
   - ALU2 0x4F (undocumented) clears MC: the volume blocks only produce the stored gain if MD or
     MC is zero afterwards.
+Audio in the 48-bit data word (SLEU067A: 8 guard, 32 data, 8 noise bits; measured on a device, #51 and
+#108): full scale is 2^39. That is where CLP32 clips; DO sends bits 39..8, the delay memory holds 24
+bits (39..16, assumed). CLP32 keeps the noise bits (the limiter of 05c0d56 compares with 1 LSB).
 Number formats: data 25.23 in 48 bits, coefficients 5.23 in 28 bits, MR/ACC 30.46 in 76 bits;
 48-bit operands enter the adder as value << 23 (SLEU067A section 3.4.6.2).
 
@@ -35,6 +38,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dsp_image  # noqa: E402
 import tas3108_dis as dis  # noqa: E402
 
+FS = 1 << 39                    # full scale of an audio sample in a data word
+IN_SHIFT, DLY_SHIFT = 16, 16    # 24-bit input samples and delay words to data words
 M48, M28, M76, M32 = (1 << 48) - 1, (1 << 28) - 1, (1 << 76) - 1, (1 << 32) - 1
 
 
@@ -142,10 +147,10 @@ class Core:
                 if d == "ACC":
                     new["ACC"] = s
                 elif d.startswith("DO"):
-                    out[int(d[2:]) - 1] = clip(s >> 23, 32) & M32
+                    out[int(d[2:]) - 1] = clip(s >> 23, 40) >> 8 & M32
                 else:
                     v = s >> 23
-                    v = clip(v, 28) if c == "CLP28" or d == "MC" else clip(v, 32) if c == "CLP32" else clip(v, 48)
+                    v = clip(v, 28) if c == "CLP28" or d == "MC" else clip(v, 40) if c == "CLP32" else clip(v, 48)
                     if d == "MDB":
                         new["MD"] = new["B"] = v
                         new["ACC"] = 0
@@ -186,11 +191,11 @@ class Core:
                         r = random.Random(self.delay_seed * 1009 + ptr)
                         self.delay[ptr] = [r.randrange(-(1 << 22), 1 << 22) for _ in range(n)]
                 line = self.delay[ptr]
-                line.append(clip(new["DLYI"], 24))  # 24-bit delay memory
+                line.append(clip(new["DLYI"], 40) >> DLY_SHIFT)  # 24-bit delay memory
                 # DLYO holds the new value only 14 instructions later (13 cycles between)
-                self.dly_pending = (cycle + 14, line.pop(0))
+                self.dly_pending = (cycle + 14, line.pop(0) << DLY_SHIFT)
             elif m3 == 6:
-                self.data[d3] = sx(inputs[d3 & 7], 48)
+                self.data[d3] = sx(inputs[d3 & 7] << IN_SHIFT, 48)
             elif m3 in (1, 2, 3):
                 self.data[d3] = old[{1: "MD", 2: "B", 3: "L"}[m3]]
             elif m3 == 4:
@@ -248,7 +253,7 @@ def compare(img_a, img_b, frames=64, seed=1, random_state=True):
     coef_b, data_b = initial_memory(bb, random.Random(seed))
     if random_state:
         r = random.Random(seed + 1)
-        state = {a: r.randrange(-(1 << 22), 1 << 22) for a in range(1022)}
+        state = {a: r.randrange(-(1 << 38), 1 << 38) for a in range(1022)}
         data, data_b = {**state, **data}, {**state, **data_b}
     if coef != coef_b:
         return "coefficient memory differs (registers or constants moved)"
