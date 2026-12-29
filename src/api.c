@@ -33,7 +33,7 @@
 
 uint8_t api_store = 1;  /* api_init */
 int16_t api_autounmute_counter;
-static uint8_t api_mute_out_prio[5];  /* 1-based */
+static uint8_t api_mute_out_prio[api_mute_out_prio_last + 1];  /* 1-based */
 uint32_t store_mix_changed;
 
 #define SV(base, i) storage_non_biquadvalues[(base) + (i) - 1]
@@ -64,7 +64,7 @@ void api_init(void)
 
 void api_init_mute(void)
 {
-	for (uint8_t i = 1; i <= api_mute_out_prio_hardware; i++)
+	for (uint8_t i = 1; i <= api_mute_out_prio_last; i++)
 		api_mute_out_prio[i] = api_mute_out_off;
 	api_autounmute_counter = BAS_API_AUTOUNMUTE_OFF;
 }
@@ -74,7 +74,7 @@ static int16_t dac_mute_last = -1;  /* PORT: mask last written by the API, -1 = 
 void api_set_out_mute(void)
 {
 	uint8_t mute_value = storage_mute_out;
-	for (uint8_t i = 1; i <= api_mute_out_prio_hardware; i++)
+	for (uint8_t i = 1; i <= api_mute_out_prio_last; i++)
 		mute_value |= api_mute_out_prio[i];
 	dac_set_mute(mute_value);
 	dac_mute_last = mute_value;
@@ -91,12 +91,12 @@ uint8_t api_get_out_mute_store(void) { return storage_mute_out; }
 
 uint8_t api_get_out_mute_prio(uint8_t prio)
 {
-	return prio >= 1 && prio <= api_mute_out_prio_hardware ? api_mute_out_prio[prio] : 0;
+	return prio >= 1 && prio <= api_mute_out_prio_last ? api_mute_out_prio[prio] : 0;
 }
 
 void api_set_out_mute_prio(uint8_t prio, uint8_t v)
 {
-	if (prio < 1 || prio > api_mute_out_prio_hardware)   /* PORT (#80): as the getter */
+	if (prio < 1 || prio > api_mute_out_prio_last)   /* PORT (#80): as the getter */
 		return;
 	if (api_mute_out_prio[prio] != v) {
 		api_mute_out_prio[prio] = v;

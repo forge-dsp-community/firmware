@@ -10,7 +10,7 @@ SRC := host_iface.c host_i2c.c \
        $(ROOT)/src/eram.c $(ROOT)/src/factory.c $(ROOT)/src/registers.c $(ROOT)/src/biquad.c $(ROOT)/src/dsp.c $(ROOT)/src/api.c $(ROOT)/src/dsp_pool.c $(ROOT)/src/boottime.c
 # stub/ first: host versions of board.h (pins are printed instead of set)
 CFLAGS := -O1 -g -Wall -Wextra -Werror -Istub -I$(ROOT)/include -I$(ROOT)/lib/fatfs/src -DFF_USE_MKFS=1 -DFF_USE_CHMOD=1 -DFORGE_DSP_OPT=1 -DLOG_MAX_BYTES=240UL \
-          -DFW_VERSION_STR='"9.8.7-test"' -DFW_BUILD_DATE='"20990101"' -fsanitize=address,undefined
+          -DFW_VERSION_STR='"9.8.7-test"' -DFW_BUILD_DATE='"20990101"' -fsanitize=address,undefined,float-cast-overflow
 
 all: $(addprefix $(O)/cmd-,$(FLAVOURS))
 

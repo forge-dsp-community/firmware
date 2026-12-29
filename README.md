@@ -65,7 +65,7 @@ Ausführlich mit allen Unterschieden und Befehlen: **[docs/port-changes.md](docs
   (Ausgänge etwa 0,3 s, Summen etwa 1 s) statt über Mute und Knacken (#92, #94). Andere Änderungen (Delay, Eingangswahl) sind nur noch ca. 1,4 s
   statt 2 s stumm (#44, #50).
 - **DSP-Wächter** (#94): erkennt einen stehenden DSP-Kern 1 und startet den Forge neu; ungültige
-  Koeffizienten werden nie geschrieben; Diagnose der DSP-Zugriffe mit `get system.dsp.trace`.
+  Koeffizienten werden nie geschrieben, auch nicht aus einem beschädigten Preset (#97); Diagnose der DSP-Zugriffe mit `get system.dsp.trace`.
 - **Loudness** (gehörrichtige Lautstärke) als neuer MODC-Block, einstellbar im Loudness-Dialog der Original-GUI;
   optional **dynamisch** nach dem gemessenen Eingangspegel ([Konfiguration](docs/port-changes.md#loudness-m6-6), #6, #51).
   Braucht die letzten zwei Filter seiner Kanäle frei und lässt sich nur dann einschalten; vorhandene Filter ersetzt er nie (#77).

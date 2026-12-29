@@ -27,6 +27,10 @@ void store_flush(void);             /* store a pending change now */
 void store_discard(void);           /* forget a pending change: the frame is stored or replaced */
 void store_load_values_all(void);
 void store_load_values_checked(void);  /* the same, read again on a checksum error */
+/* PORT (#97): 1 = the values frame of the loaded preset could not be read: defaults in RAM (outputs off), all
+ * outputs muted (api_mute_out_prio_data) until a valid frame is loaded or stored */
+extern uint8_t store_values_bad;
+void store_values_valid(void);      /* the frame in RAM is the stored one again: ends the mute */
 void store_save_values_all(void);
 void store_load_bqtv(void);         /* -> buffer_bytes(1..10), backwards as BASCOM */
 void store_save_bqtv(void);         /* <- buffer_bytes(1..10) */

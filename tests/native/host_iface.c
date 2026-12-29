@@ -124,6 +124,10 @@ static void store_cmd(const char *l)
 		fclose(f);
 	} else if (!strncmp(l, "#at24out=", 9)) {
 		at24_out = strdup(l + 9);
+	} else if (!strncmp(l, "#ee_xor=", 8)) {   /* #ee_xor=<0 = preset EEPROM, 1..3 = DSP core>,<address>,<xor>: a damaged byte (#97) */
+		unsigned m, a, x;
+		if (sscanf(l + 8, "%u,%u,%u", &m, &a, &x) == 3 && m <= 3 && a < 65536)
+			(m ? dspee[m - 1] : at24)[a] ^= (uint8_t)x;
 	} else if (!strncmp(l, "#ee_stuck=", 10)) {   /* #ee_stuck=<bus>,<addr hex>,<0|1> (#66) */
 		unsigned b, a, on;
 		if (sscanf(l + 10, "%u,%x,%u", &b, &a, &on) == 3) {

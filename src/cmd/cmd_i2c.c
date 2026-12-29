@@ -12,6 +12,7 @@
  * License: CC BY-NC-SA 4.0 (derived from the Forge DSP firmware).
  */
 #include "cmd.h"
+#include "dsp.h"
 #include "i2c.h"
 
 static void hex2(uint8_t b)
@@ -36,6 +37,14 @@ static uint8_t is_eeprom(uint8_t a) { return a >= 0xA0 && a <= 0xAF; }
 
 static uint8_t device(void);
 
+/* PORT (#99): a raw write may change a biquad place of a DSP: what dsp.c knows about the places is void.
+ * Register 0x06 only sets the address of a PEEK */
+static void dsp_touched(uint8_t adr, uint8_t reg)
+{
+	if ((adr == 0x68 || adr == 0x6A) && reg != 0x06)
+		dsp_bq_forget();
+}
+
 /* PORT (#51): i2c_wbuffer sends buffer_bytes[size] .. [1], so b1 goes to the top */
 static void set_buffer(void)
 {
@@ -55,6 +64,7 @@ static void set_buffer(void)
 		buffer_bytes[size - i + 1] = (uint8_t)cmd_reg_var_integers[i + 1];
 	i2c_reg = (uint8_t)cmd_reg_var_integers[1];
 	i2c_size = size;
+	dsp_touched(i2c_device_addr, i2c_reg);
 	i2c_wbuffer(REQ_B(5));
 	cmd_answer_ok();
 }
@@ -76,6 +86,7 @@ void cmd_set_i2c(void)
 	}
 	i2c_reg = REQ_B(9);
 	buffer_byte = (uint8_t)cmd_reg_var_integers[1];
+	dsp_touched(i2c_device_addr, i2c_reg);
 	i2c_wbyte(REQ_B(5));
 	cmd_answer_ok();
 }
