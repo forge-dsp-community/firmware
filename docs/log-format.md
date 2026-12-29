@@ -40,6 +40,8 @@ Stufen wie `dbglvl_*` des Originals: 1 fatal, 2 error, 3 warn, 4 info, 5 debug, 
 |---|---|---|---|---|
 | 1 System | 1 Start | fatal | Reset-Ursache der MCU (`RST.STATUS`: Bit 0 Einschalten, 1 Pin, 2 Brownout, 3 Watchdog, 5 Software) | 0 |
 | 1 System | 2 DSP-Neustart (#45/#57) | error | gefundene Bausteine (`hardware_dsp`) | 1 = ein Kern meldete einen Fehlerzustand |
+| 1 System | 2 DSP-Neustart durch den Wächter (#94) | error | 0xF1 | der wievielte seit dem Einschalten (bis 2.12.0 immer 1) |
+| 1 System | 2 Wächter gibt auf, kein Neustart (#96) | error | 0xF2 | Neustarts seit dem Einschalten |
 | 1 System | 3 Hardware weicht ab, Ausgänge stumm | error | `hardware_dsp` | `hardware_other` |
 | 2 Fehlerzähler | Fehlertyp (wie `system.errors`) | error, ab Typ 128 warn | Zählerstand danach | 0 |
 | 3 DSP | 1 EEPROM neu geschrieben | info (error bei falscher Prüfsumme) | Kern | Prüfung (1 ok, 2 falsch) · Anzahl Schreibvorgänge × 256 |

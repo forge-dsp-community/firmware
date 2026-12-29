@@ -747,6 +747,8 @@ static void led_gruen_gelb_wait(uint8_t a)
 	PIN_CLR(PIN_LED_YELLOW);
 }
 
+static uint8_t preset_done;  /* PORT (#102): a preset has been loaded completely since the start */
+
 /* modc.32 sets 1 / 3: wait before and after remote out (250 ms steps) */
 void api_startup_delay(void)
 {
@@ -765,6 +767,39 @@ void api_startup_delay(void)
 			led_gruen_gelb_wait(a);
 	}
 	PIN_CLR(PIN_LED_YELLOW);
+}
+
+/* PORT (#102): the original switches remote out on only within a preset load. If ACC was away at
+ * just that moment (first load after the start) and came back before the shutdown, the outputs were
+ * unmuted but the amplifiers stayed off until the next start. Made up for here, muted meanwhile as in
+ * the start. Called before the blocks run, so the shutdown block unmutes after it. */
+void api_remote_out_mainloop(void)
+{
+	if (!preset_done || events_field_value[BAS_EVENTS_FIELD_REMOTEOUT] != BAS_EVENTS_STATE_FALSE ||
+	    events_field_value[BAS_EVENTS_FIELD_SYSTEM_SHUTDOWN] != BAS_EVENTS_STATE_FALSE)
+		return;
+	uint8_t before = api_get_out_mute_prio(api_mute_out_prio_system);
+	api_set_out_mute_prio(api_mute_out_prio_system, api_mute_out_on);
+	api_startup_delay();
+	api_set_out_mute_prio(api_mute_out_prio_system, before);
+}
+
+/* PORT (#96, #100): before the peripherals go into reset outside the shutdown block: mute, store,
+ * amplifiers off and time for them to switch off, so the reset of the DAC is not heard. Nothing to
+ * mute while remote out is off. */
+#define OUTPUTS_OFF_MUTE_MS 100   /* on top of the ramp in dac_set_mute */
+#define OUTPUTS_OFF_AMP_MS 500
+void api_outputs_off(void)
+{
+	uint8_t amps = events_field_value[BAS_EVENTS_FIELD_REMOTEOUT] != BAS_EVENTS_STATE_FALSE;
+	if (amps) {
+		api_set_out_mute_prio(api_mute_out_prio_system, api_mute_out_on);
+		delay_ms(OUTPUTS_OFF_MUTE_MS);
+	}
+	PIN_CLR(PIN_CPU_POWER_CTRL_OUT);
+	store_flush();  /* (gui #55) */
+	if (amps)
+		delay_ms(OUTPUTS_OFF_AMP_MS);
 }
 
 void api_preset_load(uint8_t preset)
@@ -802,6 +837,7 @@ void api_preset_load(uint8_t preset)
 	api_startup_delay();  /* "first unmute must check for remote.out delay" */
 	api_set_out_mute();   /* api_restore_out_mute */
 	boot_mark(BT_UNMUTED);
+	preset_done = 1;
 	sys_init_preset_loaded();  /* PORT (#40): start commands after the first preset load */
 	log_event(LOG_INFO, LOGM_PRESET, LOGE_PRESET_LOADED, store_preset, 0);  /* PORT (#60) */
 	static const uint16_t ev[cmd_req_words_max] = {0x0104, 0x7072, 0x6C6F, 0x0000, 0x0000};

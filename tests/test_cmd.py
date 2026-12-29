@@ -2093,6 +2093,43 @@ class EventTest(LinesMixin, unittest.TestCase):
 
 
 @unittest.skipUnless(all(available(f) for f in FLAVOURS), "native harness not built")
+class DspWatchTest(unittest.TestCase):
+    """#94, #96: watch of DSP core 1. Counter of its restarts in the EEPROM (0x0F17)"""
+    F = "V40-96ELN"
+    DSP = ["#i2cdsp=1,68", "#i2cdsp=2,68", "#i2cdsp=2,6A", "#dsp_detect"]
+
+    def start(self, ee, lines):
+        p, ee = run(self.F, self.DSP + lines, eeprom=ee, want_eeprom=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        # the harness goes on after a reset: only what happened up to the first one counts
+        return p.stdout.count("@soft_reset"), ee
+
+    def test_moving_words_never_restart(self):
+        n, ee = self.start(image(self.F), ["#watch=300,1"])
+        self.assertEqual((n, ee[0x0F17]), (0, 0xFF))
+
+    def test_not_in_the_first_minute(self):
+        n, _ = self.start(image(self.F), ["#watch=20,1", "#watch=38,0"])
+        self.assertEqual(n, 0)
+
+    def test_constant_words_restart_only_once(self):
+        n, ee = self.start(image(self.F), ["#watch=62,0"])
+        self.assertEqual((n, ee[0x0F17]), (1, 1))
+        n, ee = self.start(ee, ["#watch=600,0"])       # the restart did not help: no loop
+        self.assertEqual((n, ee[0x0F17]), (0, 1))
+        n, ee = self.start(ee, ["#watch_power_on", "#watch=62,0"])
+        self.assertEqual((n, ee[0x0F17]), (1, 1))      # after a power-on again
+
+    def test_at_most_three_restarts_per_power_on(self):
+        ee, got = image(self.F), []
+        for _ in range(5):
+            n, ee = self.start(ee, ["#watch=70,1", "#watch=5,0"])
+            got.append(n)
+        self.assertEqual(got, [1, 1, 1, 0, 0])
+        self.assertEqual(ee[0x0F17], 3)
+
+
+@unittest.skipUnless(all(available(f) for f in FLAVOURS), "native harness not built")
 class ModcTest(LinesMixin, unittest.TestCase):
     """libs/ctrl/modc/v20 and cmd_modc. Block output n = event 96 + n."""
 
@@ -2169,6 +2206,42 @@ class ModcTest(LinesMixin, unittest.TestCase):
         self.assertEqual([l for l in out if l.startswith("@mutesys:")], ["@mutesys:255", "@mutesys:0"])
         self.assertNotIn("@shutdown", txt)
         self.assertNotIn("system.shutdown=ok", txt)
+
+    @staticmethod
+    def remote_out(out):  # answers to get event.3.value
+        return [l.split("event.3.value=")[1][:1] for l in out if "<.1 event.3.value=" in l]
+
+    def test_remote_out_after_acc_gap_at_preset_load(self):
+        """#102: ACC away during the first preset load and back before the shutdown: remote out follows"""
+        f = "V40-96ELN"
+        out = self.lines(f, ["#pin=PIN_CPU_POWER_CTRL_IN,0", "#events_init", "#events_poll", "#preset_load=0",
+                             "#modc_init", "1|get.1 event.3.value", "#modc", "#modc", "1|get.1 event.3.value",
+                             "#mutesys", "#pin=PIN_CPU_POWER_CTRL_IN,1", "#events_poll", "#modc", "#mutesys",
+                             "1|get.1 event.3.value", "#modc", "#modc"])
+        self.assertEqual(self.remote_out(out), ["0", "0", "1"])
+        self.assertEqual([l for l in out if l.startswith("@mutesys:")], ["@mutesys:255", "@mutesys:0"])
+        self.assertNotIn("@shutdown", "\n".join(out))
+
+    def test_remote_out_waits_for_the_first_preset(self):
+        f = "V40-96ELN"
+        out = self.lines(f, ["#pin=PIN_CPU_POWER_CTRL_IN,1", "#store_init", "#events_init", "#events_poll", "#modc",
+                             "1|get.1 event.3.value"])
+        self.assertEqual(self.remote_out(out), ["0"])
+
+    def test_outputs_off_order(self):
+        """#96, #100: muted, then remote out off, then a wait; only a pin write while remote out is off"""
+        f = "V40-96ELN"
+        for load, waits in (([], False), (["#preset_load=0"], True)):
+            p = subprocess.run([os.path.join(NATIVE, f"cmd-{f}")], input="\n".join(
+                self.PRE + load + ["#delays", "#outputs_off", "#delays", "#mutesys"]) + "\n",
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            out = p.stdout.splitlines()
+            d = [i for i, l in enumerate(out) if l.startswith("@delays:")]
+            self.assertIn("@pin:PIN_CPU_POWER_CTRL_OUT=0", out[d[0]:d[1]])
+            ms = int(out[d[1]].split(":")[1])
+            self.assertTrue(ms >= 600 if waits else ms == 0, ms)
+            self.assertIn("@mutesys:255" if waits else "@mutesys:0", out)
 
     def test_logic_toggle_select_compare_calculator_limiter(self):
         f = "V41-96ELN-3"
