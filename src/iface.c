@@ -114,6 +114,8 @@ static inline void rx(uint8_t b)
 		/* PORT (#66): full. Without a line end in it (noise, a wrong rate) it would stay full and the
 		 * channel deaf until a restart (the original drops the new byte, also every line end); the
 		 * buffer is emptied instead, a following line arrives again. */
+		/* #100: moving tail here does not race with iface_copy2buffer: the main loop reads a buffer only
+		 * while iface_todo > 0 and counts it down after its last access to tail */
 		if (iface_todo[ch_of_buart[b]] == 0) {
 			c->tail = c->head;
 			return;

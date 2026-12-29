@@ -260,7 +260,7 @@ static struct ramp *find(uint16_t nr)
  * b = a towards the new denominator, then a numerator blend). With other traffic on core 1 at the
  * same time (level PEEKs, more commands) that stopped DSP core 1 now and then (release 2.10.0
  * without the dip: 20/20 rounds clean). Two writes while silent instead. The dip
- * lasts about 0.3 s (outputs) to 0.6 s (sums); several biquads of one channel (an order change, a group) share it. */
+ * lasts about 0.3 s (outputs) to 1 s (sums); several biquads of one channel (an order change, a group) share it. */
 #define DIP_SLOTS 8
 #define DIP_CHS 4
 #define DIP_WAIT_DOWN 3  /* passes (1/64 s) after "off": the DSP smooths with 4 x alpha 1/128 */
