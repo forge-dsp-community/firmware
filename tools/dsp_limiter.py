@@ -4,23 +4,26 @@
 Per output word W (the value DO1..DO4 send in the next frame) with its gain g (coefficient
 memory, written by the DSP like the smoothed output gains):
 
-    y  = W * g                      soft part: g falls fast while over the threshold (attack),
-    y1 = y / T                      returns slowly to 1 below it (release)
-    yc = clip32(y1)                 hard part: CLP32 clips at full scale, i.e. y at T exactly,
-    W  = yc * T                     sign kept, no division
-    over = |y1| - |yc| > eps        "CLP32 had to clip"; COMP with operands of opposite sign
+    y  = W * g                          soft part: g falls fast while over the threshold (attack),
+                                        returns slowly to 1 below it (release)
+    u  = clip32(y + o) - o              hard part: y clipped at T exactly, sign kept; o = FS * (1 - T)
+    W  = clip32(u - o) + o              moves the threshold to full scale, where CLP32 clips
+    over = |y| > |W|                    "CLP32 had to clip"
     g  = over ? g * att : g * (1 - rel) + rel
 
-Threshold T as a coefficient (5.23): 1/T up to 16, i.e. down to -24 dBFS. Off: 1/T = T = 1 and
-att = 1, then g stays exactly 1 and every DO value is bit identical to the program without the
-block (CLP32 at the output clips the same). The block runs after the last output word is written
-and before STOP, so the latency does not change.
+Threshold as one coefficient O = 1 - T (5.23), 0 = off. Below the threshold y passes bit for bit
+whatever O is, so O can be written while the outputs play (#108): the 8051 of the TAS3108 hands
+over a register word by word, not in one sample. The first version scaled with a pair [1/T, T]; a
+sample between the two words was multiplied by T_old / T_new, an audible click.
+Off: O = 0 and att = 1, then g stays exactly 1 and every DO value is bit identical to the program
+without the block (CLP32 at the output clips the same). The block runs after the last output word is
+written and before STOP, so the latency does not change.
 
 I2C (written by the MCU, kind 1 = coefficients), five free subaddresses from 0xF0 (subs_of):
-    subs[k] (k = DO slot 0..3): [1/T, T] of that output
+    subs[k] (k = DO slot 0..3): [1 - T] of that output
     subs[4]:                    [att, 1 - rel, rel] for all outputs
-Not reachable over I2C: g (state, starts at 1.0) and eps, both in data memory (MC and L can be
-loaded from there): the coefficient memory of program 2 is nearly full (#70).
+Not reachable over I2C: g (state, starts at 1.0) and the constants FS and -2 FS, in data memory
+(MC and L can be loaded from there): the coefficient memory of program 2 is nearly full (#70).
 
     dsp_limiter.py check FLAVOUR_DATA.h     add the block to program 2 of a flavour, check rules
                                             and transparency in the simulator
@@ -37,24 +40,25 @@ import tas3108_asm as asm  # noqa: E402
 import tas3108_dis as dis  # noqa: E402
 import tas3108_sim as sim  # noqa: E402
 
-COEF_BASE = 1001        # default start of the 11 coefficient words; add_limiter takes the first free run
-N_COEF = 11
+COEF_BASE = 1001        # default start of the 7 coefficient words; add_limiter takes the first free run
+N_COEF = 7
 DATA_TEMPS = (0x1D6, 0x1D7)
-DATA_STATE = 0x1D8      # default start of the 5 data words g0..g3, eps (add_limiter takes free ones)
-N_DATA = 5
+DATA_STATE = 0x1D8      # default start of the 6 data words g0..g3, FS, -2 FS (add_limiter takes free ones)
+N_DATA = 6
 SUB_MIN = 0xF0         # the five subaddresses: the first free (kind 0) from here
 ONE = 1 << 23           # 1.0 in 5.23
+FS = 1 << 31            # full scale of a data word: where CLP32 clips
 
 
 def layout(base=COEF_BASE, dbase=DATA_STATE):
-    """coefficient addresses: per output (1/T, T), then att, 1-rel, rel; data addresses: g per
-    output, eps"""
+    """coefficient addresses: per output 1 - T, then att, 1-rel, rel; data addresses: g per output,
+    FS, -2 FS"""
     c = {}
     for k in range(4):
-        c[f"it{k}"], c[f"t{k}"] = base + 2 * k, base + 2 * k + 1
+        c[f"o{k}"] = base + k
         c[f"g{k}"] = dbase + k
-    c["att"], c["omr"], c["rel"] = base + 8, base + 9, base + 10
-    c["eps"] = dbase + 4
+    c["att"], c["omr"], c["rel"] = base + 4, base + 5, base + 6
+    c["fs"], c["m2fs"] = dbase + 4, dbase + 5
     return c
 
 
@@ -63,57 +67,53 @@ def defaults(base=COEF_BASE):
     c, v = layout(base), {}
     rel = 1 << 13
     for k in range(4):
-        v[c[f"it{k}"]] = v[c[f"t{k}"]] = ONE
+        v[c[f"o{k}"]] = 0
     v[c["att"]], v[c["omr"]], v[c["rel"]] = ONE, ONE - rel, rel
     return v
 
 
 def data_defaults(dbase=DATA_STATE):
-    """start values of the data words: g = 1.0, eps = -1"""
+    """start values of the data words: g = 1.0, the constants"""
     c = layout(dbase=dbase)
     v = {c[f"g{k}"]: ONE for k in range(4)}
-    v[c["eps"]] = -1
+    v[c["fs"]], v[c["m2fs"]] = FS, -2 * FS
     return v
 
 
 def source(out_words, base=COEF_BASE, temps=DATA_TEMPS, dbase=DATA_STATE):
     """assembler text of the block for the output words of DO1..DO4"""
     c = layout(base, dbase)
-    ta, tr = temps
-    C = lambda a: f"C_{a:03X}"
-    D = lambda a: f"D_{a:03X}"
+    ta, tr = (f"D_{a:03X}" for a in temps)
+    C = lambda n: f"C_{c[n]:03X}"
+    D = lambda n: f"D_{c[n]:03X}"
     lines = []
-    for k, w in enumerate(out_words):
-        g, it, t = D(c[f"g{k}"]), C(c[f"it{k}"]), C(c[f"t{k}"])
+    for k, word in enumerate(out_words):
+        w, g, o = f"D_{word:03X}", D(f"g{k}"), C(f"o{k}")
         lines += [
-            f"; limiter DO{k + 1} ({D(w)})",
-            f"NOP | CLRACC | LD({D(w)},MD) | NOP | NOP",                       # MD = W
-            f"NOP | NOP | LD({g},MC) | NOP | NOP",                              # MC = g (from data memory)
-            "NOP | NOP | NOP | NOP | NOP",                                       # MR = W * g
-            f"NOP | ADD(ACC,MR,NONE,MD) | NOP | LD({it},MC) | NOP",            # MD = y, MC = 1/T
-            "NOP | NOP | NOP | NOP | NOP",                                       # MR = y / T
-            "NOP | ADD(ACC,MR,NONE,B) | NOP | NOP | NOP",                        # B = y1 (ACC = 0)
-            "THRU(B) | NOP | NOP | NOP | NOP",                                   # BR = y1
-            "ABS(B) | ADD(BR,ZERO,CLP32,B) | NOP | NOP | NOP",                   # BR = |y1|, B = yc
-            f"THRU(B) | ADD(BR,ZERO,NONE,L) | NOP | LD({t},MC) | NOP",          # BR = yc, L = |y1|, MC = T
-            "ABS(B) | ADD(BR,ZERO,NONE,MD) | NOP | NOP | NOP",                   # BR = |yc|, MD = yc
-            "NOP | ADD(BR,ZERO,NONE,B) | NOP | NOP | NOP",                       # B = |yc|; MR = yc * T
-            "NEG(B) | ADD(ACC,MR,NONE,B) | NOP | NOP | NOP",                     # BR = -|yc|, B = new W
-            f"THRU(L) | NOP | LD({D(c['eps'])},L) | NOP | ST(B,DATA,{D(w)})",  # LR = |y1|, W stored
-            "NOP | ADD(BR,LR,NONE,B) | NOP | NOP | NOP",                         # B = d = |y1| - |yc|
-            "THRU(B) | NOP | NOP | NOP | NOP",                                   # BR = d
-            f"THRU(L) | NOP | LD({g},L) | NOP | NOP",                            # LR = -eps, L = g
-            f"THRU(L) | COMP(BR,LR) | NOP | LD({C(c['att'])},MC) | NOP",       # over = d > eps; LR = g
-            f"NOP | ADD(ACC,LR,NONE,MD) | NOP | LD({C(c['rel'])},L) | NOP",    # MD = g (ACC = 0)
-            "THRU(L) | NOP | NOP | NOP | NOP",                                   # LR = rel; MR = g * att
-            f"NOP | ADD(ACC,MR,NONE,B) | NOP | LD({C(c['omr'])},MC) | NOP",    # B = g * att
-            f"NOP | NOP | NOP | NOP | ST(B,DATA,{D(ta)})",                      # MR = g * (1 - rel)
-            "NOP | ADD(ACC,MR,NONE,ACC) | NOP | NOP | NOP",
-            "NOP | ADD(ACC,LR,NONE,B) | NOP | NOP | NOP",                        # B = g * (1 - rel) + rel
-            f"NOP | NOP | NOP | NOP | ST(B,DATA,{D(tr)})",
-            "NOP | NOP | NOP | NOP | NOP",                                       # no load right after the store
-            f"NOP | NOP | LD({D(tr)},B) | NOP | NOP",
-            f"NOP | NOP | LDC({D(ta)},B) | NOP | NOP",                           # over: the attack value
+            f"; limiter DO{k + 1} ({w})",
+            f"NOP | CLRACC | LD({w},MD) | NOP | NOP",                            # MD = W
+            f"NOP | NOP | LD({g},MC) | NOP | NOP",                               # MC = g (from data memory)
+            f"NOP | NOP | LD({D('fs')},MD) | LD({o},MC) | NOP",                  # MR = W * g; MD = FS, MC = O
+            "NOP | ADD(ACC,MR,NONE,B) | NOP | NOP | NOP",                         # B = y (ACC = 0); MR = o
+            f"THRU(B) | NOP | LD({D('m2fs')},MD) | NOP | ST(B,DATA,{ta})",       # BR = y
+            "NOP | ADD(BR,MR,NONE,B) | NOP | NOP | NOP",                         # B = y + o; MR = -2 o
+            "THRU(B) | NOP | NOP | NOP | NOP",
+            "NOP | ADD(BR,ZERO,CLP32,B) | NOP | NOP | NOP",                       # B = clip32(y + o) = u + o
+            f"THRU(B) | NOP | LD({D('fs')},MD) | NOP | NOP",
+            "NOP | ADD(BR,MR,NONE,B) | NOP | NOP | NOP",                          # B = u - o; MR = o
+            "THRU(B) | NOP | NOP | NOP | NOP",
+            "NOP | ADD(BR,ZERO,CLP32,B) | NOP | NOP | NOP",                       # B = clip32(u - o)
+            f"THRU(B) | NOP | LD({ta},B) | NOP | NOP",                           # B = y
+            "THRU(B) | ADD(BR,MR,NONE,L) | NOP | NOP | NOP",                      # L = new W; BR = y
+            f"THRU(L) | NOP | LD({g},MD) | LD({C('att')},MC) | ST(L,DATA,{w})",  # LR = new W, stored
+            f"NOP | COMP(BR,LR) | NOP | LD({C('omr')},MC) | NOP",                # over = |y| > |W|; MR = g * att
+            f"NOP | ADD(ACC,MR,NONE,B) | NOP | LD({C('rel')},L) | NOP",          # B = g * att; MR = g * (1 - rel)
+            f"THRU(L) | ADD(ACC,MR,NONE,ACC) | NOP | NOP | ST(B,DATA,{ta})",
+            "NOP | ADD(ACC,LR,NONE,B) | NOP | NOP | NOP",                         # B = g * (1 - rel) + rel
+            f"NOP | NOP | NOP | NOP | ST(B,DATA,{tr})",
+            "NOP | NOP | NOP | NOP | NOP",                                        # no load right after the store
+            f"NOP | NOP | LD({tr},B) | NOP | NOP",
+            f"NOP | NOP | LDC({ta},B) | NOP | NOP",                              # over: the attack value
             f"NOP | NOP | NOP | NOP | ST(B,DATA,{g})",
         ]
     return "\n".join(lines)
@@ -173,7 +173,7 @@ def add_limiter(img, out_words):
     for b in asm.replace_program(blocks, prog):
         if b.mem == 0 and b.addr <= dsp_image.REG_TABLE < b.addr + len(b.data):
             d = bytearray(b.data)
-            entries = [(c[f"it{k}"], 8) for k in range(4)] + [(c["att"], 12)]
+            entries = [(c[f"o{k}"], 4) for k in range(4)] + [(c["att"], 12)]
             for sub, (a, n) in zip(subs, entries):
                 o = dsp_image.REG_TABLE - b.addr + 4 * sub
                 d[o:o + 4] = bytes([a >> 8, a & 0xFF, n, 1])
@@ -186,14 +186,14 @@ def add_limiter(img, out_words):
 
 
 def subs_of(img):
-    """the limiter subaddresses of an image: the five 8/8/8/8/12-byte coefficient entries from 0xF0
-    that point at a run of 11 words -> [sub per DO slot 0..3, shared] or None"""
+    """the limiter subaddresses of an image: the five 4/4/4/4/12-byte coefficient entries from 0xF0
+    that point at a run of 7 words -> [sub per DO slot 0..3, shared] or None"""
     regs = dsp_image.regmap(dsp_image.parse(img)[0])
-    cand = [(s, a, n) for s, a, n, k in regs if k == 1 and s >= SUB_MIN and n in (8, 12)]
+    cand = [(s, a, n) for s, a, n, k in regs if k == 1 and s >= SUB_MIN and n in (4, 12)]
     for i in range(len(cand) - 4):
         run = cand[i:i + 5]
-        if [n for _, _, n in run] == [8, 8, 8, 8, 12] and all(run[j][1] == run[0][1] + 2 * j for j in range(4)) \
-                and run[4][1] == run[0][1] + 8:
+        if [n for _, _, n in run] == [4, 4, 4, 4, 12] and all(run[j][1] == run[0][1] + j for j in range(4)) \
+                and run[4][1] == run[0][1] + 4:
             return [s for s, _, _ in run]
     return None
 
@@ -235,12 +235,12 @@ def transparent(base, lim, frames=400, seed=3):
 
 def coefs(t_db, attack=0.5, release=1 / 1024):
     """coefficient values of one threshold (dBFS, 0 = off) and the shared attack/release factors
-    -> ({it, t}, {att, omr, rel}) as 5.23 integers; off is exact: 1/T = T = 1, att = 1"""
+    -> (1 - T, (att, omr, rel)) as 5.23 integers; off is exact: 0, att = 1"""
     if t_db >= 0:
-        return (ONE, ONE), (ONE, ONE - round(release * ONE), round(release * ONE))
+        return 0, (ONE, ONE - round(release * ONE), round(release * ONE))
     t = 10 ** (t_db / 20)
     rel = round(release * ONE)
-    return (round(ONE / t), round(t * ONE)), (round(attack * ONE), ONE - rel, rel)
+    return ONE - round(t * ONE), (round(attack * ONE), ONE - rel, rel)
 
 
 def block_core(out_word=0x100, t_db=-6.0, attack=0.5, release=1 / 1024):
@@ -248,8 +248,8 @@ def block_core(out_word=0x100, t_db=-6.0, attack=0.5, release=1 / 1024):
     words = asm.assemble(source([out_word]) + "\nSTOP | NOP | NOP | NOP | PCADDR(0x000)")
     c = layout()
     coef = defaults()
-    (it, t), (att, omr, rel) = coefs(t_db, attack, release)
-    coef.update({c["it0"]: it, c["t0"]: t, c["att"]: att, c["omr"]: omr, c["rel"]: rel})
+    o, (att, omr, rel) = coefs(t_db, attack, release)
+    coef.update({c["o0"]: o, c["att"]: att, c["omr"]: omr, c["rel"]: rel})
     return sim.Core(words, coef, data_defaults())
 
 

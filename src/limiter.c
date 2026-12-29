@@ -1,6 +1,6 @@
 /*
  * PORT extension (#58): output limiter, see include/limiter.h and tools/dsp_limiter.py.
- * Per output (DO slot of core 3 for outputs 1-4, core 2 for 5-8): [1/T, T]; per core
+ * Per output (DO slot of core 3 for outputs 1-4, core 2 for 5-8): 1 - T, 0 = off; per core
  * [attack factor, 1 - release, release]. A core whose outputs are all off gets attack = 1 and the
  * block is bit transparent there.
  *   set system.dsp.limiter.N=T      T in tenths of dBFS, 0 = off, -240 .. 0
@@ -126,13 +126,9 @@ static uint8_t core_limits(uint8_t core)  /* an output of the core has a thresho
 static void write_threshold(uint8_t out)
 {
 	int16_t t = limiter_threshold(out);
-	uint32_t w[2] = {0x00800000UL, 0x00800000UL};
-	if (t != 0) {
-		double lin = pow(10.0, t / 200.0);
-		w[0] = dsp_math_to523(1.0 / lin);
-		w[1] = dsp_math_to523(lin);
-	}
-	write_reg(core_of(out), dsp_limiter_sub(do_slot[(out - 1) % 4]), w, 2);
+	/* one word: the DSP takes a register over word by word, not in one sample (#108) */
+	uint32_t w = t ? 0x00800000UL - dsp_math_to523(pow(10.0, t / 200.0)) : 0;
+	write_reg(core_of(out), dsp_limiter_sub(do_slot[(out - 1) % 4]), &w, 1);
 }
 
 static void write_times(uint8_t core)

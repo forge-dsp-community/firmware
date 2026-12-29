@@ -284,8 +284,8 @@ class OptHeaderTest(unittest.TestCase):
                 words = dis.program(di.parse(img)[0])
                 self.assertEqual(asm.check(words), [], (f, n))
                 orig = asm.cycles(dis.program(di.parse(di.extract(os.path.join(base, "flavour_data.h"), n))[0]))
-                # program 2 carries the output limiter (#58, 4 x 27 instructions): without it shorter than the original
-                extra = 4 * 27 if n == 2 else 0
+                # program 2 carries the output limiter (#58, 4 x 24 instructions): without it shorter than the original
+                extra = 4 * 24 if n == 2 else 0
                 self.assertLess(asm.cycles(words) - extra, orig, (f, n))
                 self.assertLessEqual(asm.cycles(words), 1408, (f, n))
 
@@ -447,6 +447,20 @@ class LimiterTest(unittest.TestCase):
             core.frame([0] * 8)
         self.assertLess(low, 0.6 * self.L.ONE)
         self.assertGreater(core.data[g], 0.85 * self.L.ONE)               # release: back towards 1 (1/1024 per sample)
+
+    def test_threshold_change_above_the_signal_is_silent(self):
+        """#108: thresholds written while a tone plays, none below it: every sample stays bit identical"""
+        import math
+        core = self.L.block_core(t_db=0)
+        o = self.L.layout()["o0"]
+        core.coef[self.L.layout()["att"]] = self.L.ONE // 2
+        for i in range(2000):
+            core.coef[o] = self.L.coefs((0, -1, -6, -6.5, -12)[i % 5])[0]   # each sample another one
+            w = int(0.2 * (1 << 31) * math.sin(2 * math.pi * 1234 * i / 96000))
+            core.data[0x100] = w
+            core.frame([0] * 8)
+            self.assertEqual(core.data[0x100], w, i)
+        self.assertEqual(core.data[self.L.layout()["g0"]], self.L.ONE)
 
     def test_off_is_bit_identical(self):
         """off (defaults): DO of the program with the block equal to the program without it"""

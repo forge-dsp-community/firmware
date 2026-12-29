@@ -3480,8 +3480,8 @@ class LimiterCmdTest(LinesMixin, unittest.TestCase):
                                         "1|set.1 system.dsp.limiter.release=0", "1|set.1 system.dsp.limiter.x=1"])
         text = "\n".join(out)
         t = 10 ** (-6.0 / 20)
-        # output 1 = DO3 of core 3 (0x6A): subaddress 0xF2 = [1/T, T]
-        self.assertIn([self.w523(1 / t), self.w523(t)], self.writes(out, "6A", 0xF2))
+        # output 1 = DO3 of core 3 (0x6A): subaddress 0xF2 = [1 - T]
+        self.assertEqual(self.writes(out, "6A", 0xF2), [[0x00800000 - int(t * (1 << 23))]])
         rel = 1 - math.exp(-1000 / (100 * 96000))
         att = math.exp(-10000 / (1 * 96000))
         shared3 = self.writes(out, "6A", 0xF4)[-1]
@@ -3521,9 +3521,9 @@ class LimiterCmdTest(LinesMixin, unittest.TestCase):
         out = p.stdout.splitlines()
         t = 10 ** (-6.0 / 20)
         for sub in range(0xF0, 0xF4):
-            want = [self.w523(1 / t), self.w523(t)] if sub == 0xF2 else [0x00800000, 0x00800000]
+            want = [0x00800000 - int(t * (1 << 23))] if sub == 0xF2 else [0]
             self.assertEqual(self.writes(out, "6A", sub), [want], hex(sub))
-            self.assertEqual(self.writes(out, "68", sub), [[0x00800000, 0x00800000]], hex(sub))
+            self.assertEqual(self.writes(out, "68", sub), [[0]], hex(sub))
         self.assertLess(self.writes(out, "6A", 0xF4)[0][0], 0x00800000)
         self.assertEqual(self.writes(out, "68", 0xF4)[0][0], 0x00800000)
 
