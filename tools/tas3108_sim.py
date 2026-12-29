@@ -10,7 +10,9 @@ Timing model (as tas3108_flow.py, consistent with SLEU067A and the Forge biquad 
   - an instruction reads the register state before it, its writes are visible in the next one;
   - MR = MD * MC of the previous state (multiply every cycle);
   - stores write the old register value, loads are visible in the next instruction;
-  - COMP sets the compare flag for instructions two or more cycles later (TAS3xxx guide);
+  - COMP sets the compare flag for instructions two or more cycles later (TAS3xxx guide). It compares
+    magnitudes only for operands of opposite sign; with equal signs the flag is just the sign: both
+    positive 0, both negative 1 (SLEU067A table 15, measured on a 96ELN, #108);
   - DLYPTR(p) pushes the DLYI result of the same instruction into delay line p; DLYO takes the
     line output 14 instructions later (13 cycles between), ST(DLYO) before that stores the
     previous DLYO value;
@@ -59,6 +61,13 @@ def _log2(v):
 def _alog2(v):
     e = (v >> 23) & 0x1F
     return clip((1 << e) << 18, 48)
+
+
+def compare_flag(a, b):
+    """A_CP_B of COMP(A,B), SLEU067A table 15"""
+    if (a < 0) == (b < 0):
+        return 1 if a < 0 else 0
+    return 1 if abs(a) > abs(b) or (abs(a) == abs(b) and a >= 0) else 0
 
 
 class Core:
@@ -125,7 +134,7 @@ class Core:
             elif a2 in (0x08, 0x10, 0x18, 0x20):
                 a, b = {0x08: ("BR", "MR"), 0x10: ("BR", "LR"), 0x18: ("ACC", "MR"), 0x20: ("ACC", "LR")}[a2]
                 av, bv = self._acc_in(a, old), self._acc_in(b, old)
-                f = 1 if abs(av) > abs(bv) else 0 if abs(av) < abs(bv) else (1 if av >= 0 > bv else 0)
+                f = compare_flag(av, bv)
                 comp_hist.append((cycle, f))
             elif a2 in _ADD:
                 a, b, c, d = _ADD[a2]

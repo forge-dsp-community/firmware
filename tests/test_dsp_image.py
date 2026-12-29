@@ -284,8 +284,8 @@ class OptHeaderTest(unittest.TestCase):
                 words = dis.program(di.parse(img)[0])
                 self.assertEqual(asm.check(words), [], (f, n))
                 orig = asm.cycles(dis.program(di.parse(di.extract(os.path.join(base, "flavour_data.h"), n))[0]))
-                # program 2 carries the output limiter (#58, 4 x 24 instructions): without it shorter than the original
-                extra = 4 * 24 if n == 2 else 0
+                # program 2 carries the output limiter (#58, 4 x 25 instructions): without it shorter than the original
+                extra = 4 * 25 if n == 2 else 0
                 self.assertLess(asm.cycles(words) - extra, orig, (f, n))
                 self.assertLessEqual(asm.cycles(words), 1408, (f, n))
 
@@ -461,6 +461,37 @@ class LimiterTest(unittest.TestCase):
             core.frame([0] * 8)
             self.assertEqual(core.data[0x100], w, i)
         self.assertEqual(core.data[self.L.layout()["g0"]], self.L.ONE)
+
+    def test_compare_flag(self):
+        """COMP after SLEU067A table 15: magnitudes count only with opposite signs"""
+        from tas3108_sim import compare_flag
+        for a, b, f in ((5, 3, 0), (3, 5, 0), (0, 0, 0), (-5, -3, 1), (-3, -5, 1), (-3, -3, 1),
+                        (5, -3, 1), (3, -5, 0), (-5, 3, 1), (-3, 5, 0), (3, -3, 1), (-3, 3, 0), (0, -1, 0)):
+            self.assertEqual(compare_flag(a, b), f, (a, b))
+
+    def test_gain_stays_below_the_threshold(self):
+        """#108, bench 96ELN: with a threshold on any output of the core (attack active) the tone below it fell
+        by 20.9 dB with attack 10 ms and into the noise with 0.1 ms: COMP of two operands of equal sign"""
+        import math
+        for attack_ms in (0.1, 10):
+            att, rel = math.exp(-1000 / (attack_ms * 96000)), 1 - math.exp(-1000 / (100 * 96000))
+            for t_db in (0, -6):                          # 0: only another output of the core has one
+                core = self.L.block_core(t_db=-6, attack=att, release=rel)
+                core.coef[self.L.layout()["o0"]] = self.L.coefs(t_db)[0]
+                for i in range(5000):
+                    w = int(10 ** (-29.7 / 20) * (1 << 31) * math.sin(2 * math.pi * 1234 * i / 96000))
+                    core.data[0x100] = w
+                    core.frame([0] * 8)
+                    self.assertEqual(core.data[0x100], w, (attack_ms, t_db, i))
+
+    def test_limits_each_half_wave(self):
+        """only positive or only negative peaks over the threshold: both take the gain down"""
+        for sign in (1, -1):
+            core = self.L.block_core(t_db=-6)
+            for _ in range(50):
+                core.data[0x100] = sign * int(0.9 * (1 << 31))
+                core.frame([0] * 8)
+            self.assertLess(core.data[self.L.layout()["g0"]], 0.6 * self.L.ONE, sign)
 
     def test_off_is_bit_identical(self):
         """off (defaults): DO of the program with the block equal to the program without it"""

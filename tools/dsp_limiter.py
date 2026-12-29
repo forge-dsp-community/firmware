@@ -8,7 +8,8 @@ memory, written by the DSP like the smoothed output gains):
                                         returns slowly to 1 below it (release)
     u  = clip32(y + o) - o              hard part: y clipped at T exactly, sign kept; o = FS * (1 - T)
     W  = clip32(u - o) + o              moves the threshold to full scale, where CLP32 clips
-    over = |y| > |W|                    "CLP32 had to clip"
+    over = |y - W| > 1                  "CLP32 had to clip"; COMP(|y - W|, eps = -1): it compares
+                                        magnitudes only for operands of opposite sign
     g  = over ? g * att : g * (1 - rel) + rel
 
 Threshold as one coefficient O = 1 - T (5.23), 0 = off. Below the threshold y passes bit for bit
@@ -22,7 +23,7 @@ written and before STOP, so the latency does not change.
 I2C (written by the MCU, kind 1 = coefficients), five free subaddresses from 0xF0 (subs_of):
     subs[k] (k = DO slot 0..3): [1 - T] of that output
     subs[4]:                    [att, 1 - rel, rel] for all outputs
-Not reachable over I2C: g (state, starts at 1.0) and the constants FS and -2 FS, in data memory
+Not reachable over I2C: g (state, starts at 1.0) and the constants FS, -2 FS and eps, in data memory
 (MC and L can be loaded from there): the coefficient memory of program 2 is nearly full (#70).
 
     dsp_limiter.py check FLAVOUR_DATA.h     add the block to program 2 of a flavour, check rules
@@ -43,8 +44,8 @@ import tas3108_sim as sim  # noqa: E402
 COEF_BASE = 1001        # default start of the 7 coefficient words; add_limiter takes the first free run
 N_COEF = 7
 DATA_TEMPS = (0x1D6, 0x1D7)
-DATA_STATE = 0x1D8      # default start of the 6 data words g0..g3, FS, -2 FS (add_limiter takes free ones)
-N_DATA = 6
+DATA_STATE = 0x1D8      # default start of the 7 data words g0..g3, FS, -2 FS, eps (add_limiter takes free ones)
+N_DATA = 7
 SUB_MIN = 0xF0         # the five subaddresses: the first free (kind 0) from here
 ONE = 1 << 23           # 1.0 in 5.23
 FS = 1 << 31            # full scale of a data word: where CLP32 clips
@@ -52,13 +53,13 @@ FS = 1 << 31            # full scale of a data word: where CLP32 clips
 
 def layout(base=COEF_BASE, dbase=DATA_STATE):
     """coefficient addresses: per output 1 - T, then att, 1-rel, rel; data addresses: g per output,
-    FS, -2 FS"""
+    FS, -2 FS, eps"""
     c = {}
     for k in range(4):
         c[f"o{k}"] = base + k
         c[f"g{k}"] = dbase + k
     c["att"], c["omr"], c["rel"] = base + 4, base + 5, base + 6
-    c["fs"], c["m2fs"] = dbase + 4, dbase + 5
+    c["fs"], c["m2fs"], c["eps"] = dbase + 4, dbase + 5, dbase + 6
     return c
 
 
@@ -76,7 +77,7 @@ def data_defaults(dbase=DATA_STATE):
     """start values of the data words: g = 1.0, the constants"""
     c = layout(dbase=dbase)
     v = {c[f"g{k}"]: ONE for k in range(4)}
-    v[c["fs"]], v[c["m2fs"]] = FS, -2 * FS
+    v[c["fs"]], v[c["m2fs"]], v[c["eps"]] = FS, -2 * FS, -1
     return v
 
 
@@ -105,10 +106,11 @@ def source(out_words, base=COEF_BASE, temps=DATA_TEMPS, dbase=DATA_STATE):
             "NOP | ADD(BR,ZERO,CLP32,B) | NOP | NOP | NOP",                       # B = clip32(u - o)
             f"THRU(B) | NOP | LD({ta},B) | NOP | NOP",                           # B = y
             "THRU(B) | ADD(BR,MR,NONE,L) | NOP | NOP | NOP",                      # L = new W; BR = y
-            f"THRU(L) | NOP | LD({g},MD) | LD({C('att')},MC) | ST(L,DATA,{w})",  # LR = new W, stored
-            f"NOP | COMP(BR,LR) | NOP | LD({C('omr')},MC) | NOP",                # over = |y| > |W|; MR = g * att
-            f"NOP | ADD(ACC,MR,NONE,B) | NOP | LD({C('rel')},L) | NOP",          # B = g * att; MR = g * (1 - rel)
-            f"THRU(L) | ADD(ACC,MR,NONE,ACC) | NOP | NOP | ST(B,DATA,{ta})",
+            f"NEG(L) | NOP | LD({g},MD) | LD({C('att')},MC) | ST(L,DATA,{w})",   # LR = -W, W stored
+            f"NOP | ADD(BR,LR,NONE,B) | NOP | LD({C('omr')},MC) | NOP",          # B = y - W; MR = g * att
+            f"ABS(B) | ADD(ACC,MR,NONE,B) | LD({D('eps')},L) | NOP | NOP",       # BR = |y - W|, B = g * att
+            f"THRU(L) | ADD(ACC,MR,NONE,ACC) | NOP | LD({C('rel')},L) | ST(B,DATA,{ta})",  # ACC = g * (1 - rel)
+            "THRU(L) | COMP(BR,LR) | NOP | NOP | NOP",                            # over = |y - W| > eps; LR = rel
             "NOP | ADD(ACC,LR,NONE,B) | NOP | NOP | NOP",                         # B = g * (1 - rel) + rel
             f"NOP | NOP | NOP | NOP | ST(B,DATA,{tr})",
             "NOP | NOP | NOP | NOP | NOP",                                        # no load right after the store
