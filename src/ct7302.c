@@ -6,9 +6,12 @@
 #include "flavour.h"
 #if BAS_MODUL_CT7302 > 0
 #include "board.h"
+#include "cmd.h"
 #include "ct7302.h"
+#include "dsp.h"
 #include "eram.h"
 #include "i2c.h"
+#include "log.h"
 #include "registers.h"
 #include "store.h"
 
@@ -83,6 +86,68 @@ static void chip_restart(uint8_t adr)
 }
 #define CHIP_RESTART_MS 100
 
+#define SPDIF_VOL_START 0x24  /* registers 9/10 after reset: -18 dB (plus VOLUME_SHIFT_GAIN, 0 dB here) */
+
+/* PORT (#134): second net behind #120: a disturbed transfer wrote 15 and more registers of (20), the digital
+ * input stayed silent until a restart. A checksum over registers that only the start sequence sets is kept
+ * and compared once a second (about 9 ms). Only the settings count, not the lock: without a source or with
+ * a fluctuating one the lock is away too. Gaps between the ranges are below the length of a coefficient
+ * block, except 0x4F-0x5F. Not included: input and SRC mode (0x04), volume (9/10), status registers. */
+static const uint8_t watch_from[] = {0x06, 0x11, 0x13, 0x1E, 0x30, 0x38, 0x4C, 0x60};
+static const uint8_t watch_n[] = {2, 1, 2, 15, 3, 17, 3, 3};
+#define WATCH_REPAIRS 5   /* per start: a register that changes by itself must not mute the device for good */
+static uint16_t watch_ref;
+static uint8_t watch_known, watch_repairs;
+static uint8_t vol_20[2] = {SPDIF_VOL_START, SPDIF_VOL_START};   /* registers 9/10 as last written */
+
+static uint8_t settings_sum(uint16_t *sum)   /* 0 = bus error */
+{
+	*sum = 0;
+	for (uint8_t i = 0; i < sizeof watch_from; i++) {
+		i2c_device_addr = 0x20;
+		i2c_reg = watch_from[i];
+		i2c_size = watch_n[i];
+		i2c_rbuffer(BUS);
+		if (i2c_err)
+			return 0;
+		*sum = bas_crc16_more(*sum, &buffer_bytes[1], watch_n[i]);
+	}
+	return 1;
+}
+
+static void settings_save(void)
+{
+	uint16_t again;
+	watch_known = settings_sum(&watch_ref) && settings_sum(&again) && again == watch_ref;
+}
+
+uint8_t ct7302_20_changed(void)
+{
+	uint16_t a, b;
+	/* only two equal answers that differ from the start count, as for the clock register of the DSP (#120) */
+	return watch_known && watch_repairs < WATCH_REPAIRS && settings_sum(&a) && a != watch_ref && settings_sum(&b) && a == b;
+}
+
+void ct7302_20_repair(void)
+{
+	uint16_t sum;
+	uint8_t channel = ct7302_active_channel;
+	i2c_device_addr = 0x20;
+	uint8_t lock = r(0x8E);   /* for the log: 0x0F = locked */
+	watch_repairs++;
+	chip_restart(0x20);
+	delay_ms(CHIP_RESTART_MS);
+	i2c_device_addr = 0x20;
+	ct7302_init_sub();
+	uint8_t ok = settings_sum(&sum) && sum == watch_ref;
+	i2c_device_addr = 0x20;
+	w(BAS_CT7302_REG_VOL_LEFT, vol_20[0]);
+	w(BAS_CT7302_REG_VOL_RIGHT, vol_20[1]);
+	ct7302_20_set_mux(channel);
+	dsp_trace(0, 11, lock, ok);
+	log_event(LOG_ERROR, LOGM_SYS, LOGE_SYS_SPDIF, ok, lock);
+}
+
 static void spdif_init_body(void)
 {
 #if BAS_MODUL_CT7302_20 == 1
@@ -92,6 +157,7 @@ static void spdif_init_body(void)
 		delay_ms(CHIP_RESTART_MS);
 		i2c_device_addr = 0x20;
 		ct7302_init_sub();
+		settings_save();
 		ct7302_active_channel = 0x00;
 	}
 #endif
@@ -130,6 +196,7 @@ void ct7302_20_set_vol(uint8_t channel, uint8_t value)
 	if (!(hardware_other & (1u << BAS_CT7302_20_RDY)))
 		return;
 	i2c_device_addr = 0x20;
+	vol_20[channel == 1] = (uint8_t)(255 - value);
 	w(channel == 1 ? BAS_CT7302_REG_VOL_RIGHT : BAS_CT7302_REG_VOL_LEFT, (uint8_t)(255 - value));
 }
 
@@ -153,8 +220,6 @@ void ct7302_22_set_mux(uint8_t channel)
  * it looks at. 1 = fixed on input 7, the scan only asks the active input. Not with the four channel
  * option (0x22 is the receiver of optical 2 then). */
 #define EE_SPDIF_OUT 0x0F14   /* 1 = from the DSP, 0/0xFF = input scan */
-
-#define SPDIF_VOL_START 0x24  /* registers 9/10 after reset: -18 dB (plus VOLUME_SHIFT_GAIN, 0 dB here) */
 
 #define EE_SPDIF_RATE 0x0F15  /* #83: output rate in kHz (table below), 0/0xFF = reference clock */
 

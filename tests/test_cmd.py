@@ -796,7 +796,15 @@ def ct7302_init_transfers(adr, opt32=False, restart=True):
          w(0x60, 0x17))
     if opt32:
         t += rmw(0x77, 0x40)
+    if adr == 0x20:  # #134: checksum over the settings, read twice
+        t += [f"@i2c1: S 20 {r:02X} Sr 21" + " r%02X" * (n - 1) % tuple(CT7302_SET.get(r + k, 0) for k in range(n - 1)) +
+              f" r{CT7302_SET.get(r + n - 1, 0):02X}N P" for r, n in CT7302_WATCHED] * 2
     return t
+
+
+CT7302_WATCHED = [(0x06, 2), (0x11, 1), (0x13, 2), (0x1E, 15), (0x30, 3), (0x38, 17), (0x4C, 3), (0x60, 3)]
+CT7302_SET = {0x06: 0x78, 0x07: 0x02, 0x30: 0x23, 0x31: 0x19, 0x32: 0x1E, 0x4C: 0x10, 0x4D: 0x02, 0x4E: 0x33,
+              0x60: 0x17, 0x61: 0x08, 0x62: 0x01}
 
 
 @unittest.skipUnless(all(available(f) for f in FLAVOURS), "native harness not built")
@@ -822,6 +830,38 @@ class Ct7302Test(unittest.TestCase):
         self.assertEqual(out[:1 + len(ct7302_init_transfers(0x20))],
                          ["@i2c1: S 20 P"] + ct7302_init_transfers(0x20))
         self.assertEqual(out[1 + len(ct7302_init_transfers(0x20))], "@i2c1: S 22 P")
+
+    def test_settings_overwritten(self):
+        """#134: a disturbed transfer overwrites registers of CT7302 0x20: once a second the settings are compared
+        with those of the start; a change mutes the outputs, restarts the chip and restores volume and input"""
+        f = "V40-96ELN"
+        pre = ["#i2cdev=1,20", "#i2cdev=1,22", "#spdif_init", "#ct7302_mux=3", "1|set.1 gain.spdif.1=200", "1|set.1 gain.spdif.2=190"]
+        trace, regs = "1|get.1 system.dsp.trace", "#regs=1,20,120"
+        def go(lines):
+            out = self.transfers(f, pre + [regs, "#i2clog=1"] + lines + ["#i2clog=0", regs, trace], eeprom=image(f))
+            return ([l for l in out if l.startswith("@mute")], sum("S 20 9F 01 P" in l for l in out),
+                    [l for l in out if l.startswith("@regs")], [l for l in out if "dsp.trace=" in l][0])
+        # the block of the bench (0x38 on), here without the lock
+        hit = [f"#i2creg=1,20,{0x38 + i:02X}={v:02X}" for i, v in enumerate((0x1E, 0x60, 0xF5))]
+        mute, n, r, tr = go(hit + ["#i2creg=1,20,9=55", "#i2creg=1,20,4=01", "#i2creg=1,20,8E=09", "#spdif_watch"])
+        self.assertEqual(n, 1)
+        self.assertNotEqual(mute[0], "@mute:00")
+        self.assertIn(",0,11,9,", tr)
+        a, b = (bytes.fromhex(x[6:]) for x in r)
+        self.assertEqual((a[9], a[10], a[4] & 7), (65, 55, 3))
+        self.assertEqual((b[9], b[10], b[4] & 7), (65, 55, 3))               # volume and input are back
+        # no lock, no source, other volume and input, SRC mode, silence flags: left alone
+        quiet = ["#i2creg=1,20,8E=0C", "#i2creg=1,20,7A=E0", "#i2creg=1,20,89=00", "1|set.1 gain.spdif.1=100", "#ct7302_mux=2"]
+        mute, n, _, tr = go(quiet + ["#spdif_watch"] * 5)
+        self.assertEqual((mute, n), (["@mute:00"] * 5, 0))
+        self.assertNotIn(",0,11,", tr)
+        # the harness keeps the wrong value over the restart (a register that changes by itself): five attempts at most
+        self.assertEqual(go(hit + ["#spdif_watch"] * 9)[1], 5)
+        self.assertEqual(go(["#i2cnack=1,20,1", "#spdif_watch", "#spdif_watch"])[1], 0)    # bus error: no conclusion
+        # a register the start sequence writes: right again after one restart
+        mute, n, _, tr = go(["#i2creg=1,20,61=AA", "#i2creg=1,20,8E=0F"] + ["#spdif_watch"] * 4)
+        self.assertEqual(n, 1)
+        self.assertIn(",0,11,15,1]", tr)
 
     def test_spdif_out_mute(self):
         """#99: with the DSP on the S/PDIF output, CT7302 0x22 is silent while the firmware or the mute block

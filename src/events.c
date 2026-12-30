@@ -219,6 +219,15 @@ static uint8_t spdif_scan_held(void)
 	return 0;
 }
 
+/* PORT (#134): once a second; the outputs are muted while the receiver starts again (automatic unmute) */
+void events_spdif_watch(void)
+{
+	if (!ct7302_20_changed())
+		return;
+	api_set_out_mute_change();
+	ct7302_20_repair();
+}
+
 /* CT7302 (22) scans the inputs; the active input of (20) is asked there instead */
 void events_spdif_mainloop(void)
 {
