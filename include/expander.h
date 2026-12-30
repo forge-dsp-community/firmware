@@ -5,6 +5,7 @@
 extern uint8_t pca9554_bits, pca9554_value;
 extern uint16_t pca9555_bits, pca9555_value;
 void expander_init(void);          /* the init.bas of every fitted expander, in source order */
+void expander_adc_reset(uint8_t on);  /* PORT (#120): A/D converters in reset / running */
 void pca9554_4F_set_output(void);  /* bits in pca9554_bits take pca9554_value */
 void pca9555_4F_set_output(void);
 #endif

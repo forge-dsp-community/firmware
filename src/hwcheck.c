@@ -125,6 +125,8 @@ void hw_check_dsp_watch(void)
 	if (watch_same < WATCH_SAME || boot_uptime_ms() < WATCH_MIN_UPTIME_MS)
 		return;
 	watch_same = 0;
+	if (dsp_clock_check(1))  /* PORT (#120): repaired without a restart */
+		return;
 #ifndef SIM
 	uint8_t trips = eram_rb(EE_WATCH_TRIPS);
 	if (trips == 0xFF)

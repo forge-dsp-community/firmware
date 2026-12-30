@@ -15,6 +15,8 @@
 #include "i2c.h"
 #include "registers.h"
 #include "tas3108.h"
+#include "log.h"
+#include "expander.h"
 #include "dsp_pool.h"
 #include "boottime.h"
 
@@ -76,6 +78,89 @@ void dsp_calc_reg(void) { dsp_reg = flow_bq_reg(dsp_bq_virt_nr); }
 #define FORGE_DSP_RAMP_WRITEDELAY 0
 #endif
 
+/* PORT (#120): register 0x00 of a TAS3108 holds the setup of its clocks and serial ports. A disturbed
+ * transfer can hit it (bench 2026-12-30: 06 00 8B FB, a piece of a biquad, instead of 01 43 00 00): the
+ * core then stands still although it answers, and CT7302 0x20 gets no output clock from it. What the
+ * program set is kept at the start; after a failed transfer or read-back (dsp_clock_mainloop), and before the
+ * watch restarts the device, the register is compared and written back. */
+#define REG_CLOCK 0x00
+#define ADC_RESET_MS 10  /* until the clocks of core 1 are steady */
+static uint8_t clock_ref[BAS_MODUL_TAS3108_CORES + 1][4], clock_known, clock_suspect;
+
+static void clock_note(uint8_t core, uint8_t repaired, const uint8_t was[4]);
+
+/* every transfer with a core goes through these two: a bus error makes its clock setup suspect */
+static void core_read(const struct core *c)
+{
+	i2c_rbuffer(c->bus);
+	if (i2c_err)
+		clock_suspect |= (uint8_t)(1u << (c - cores));
+}
+
+static void core_write(const struct core *c)
+{
+	i2c_wbuffer(c->bus);
+	if (i2c_err)
+		clock_suspect |= (uint8_t)(1u << (c - cores));
+}
+
+static uint8_t clock_read(const struct core *c, uint8_t v[4])
+{
+	i2c_device_addr = c->adr;
+	i2c_reg = REG_CLOCK;
+	i2c_size = 4;
+	i2c_rbuffer(c->bus);
+	memcpy(v, &buffer_bytes[1], 4);
+	return i2c_err == 0;
+}
+
+void dsp_clock_save(uint8_t core)
+{
+	uint8_t v[4];
+	clock_known &= (uint8_t)~(1u << core);
+	if (clock_read(&cores[core], clock_ref[core]) && clock_read(&cores[core], v) && !memcmp(v, clock_ref[core], 4))
+		clock_known |= (uint8_t)(1u << core);
+}
+
+/* 1 = the register was wrong and holds the right value again. Uses buffer_bytes. */
+uint8_t dsp_clock_check(uint8_t core)
+{
+	const struct core *c = &cores[core];
+	uint8_t a[4], b[4];
+	if (!(clock_known & (1u << core)))
+		return 0;
+	/* written only on two equal answers that differ: a disturbed read must not cause a write */
+	if (!clock_read(c, a) || !memcmp(a, clock_ref[core], 4) || !clock_read(c, b) || memcmp(a, b, 4))
+		return 0;
+	if (core == 1)
+		expander_adc_reset(1);  /* core 1 supplies the clocks of the A/D converters */
+	uint8_t ok = 0;
+	for (uint8_t i = 0; i < 3 && !ok; i++) {
+		memcpy(&buffer_bytes[1], clock_ref[core], 4);
+		i2c_device_addr = c->adr;
+		i2c_reg = REG_CLOCK;
+		i2c_size = 4;
+		i2c_wbuffer(c->bus);
+		delay_ms(DSP_WRITEDELAY);
+		ok = clock_read(c, b) && !memcmp(b, clock_ref[core], 4);
+	}
+	if (core == 1) {
+		delay_ms(ADC_RESET_MS);
+		expander_adc_reset(0);
+	}
+	clock_note(core, ok, a);
+	return ok;
+}
+
+void dsp_clock_mainloop(void)
+{
+	for (uint8_t n = 1; clock_suspect && n <= BAS_MODUL_TAS3108_CORES; n++)
+		if (clock_suspect & (1u << n)) {
+			clock_suspect &= (uint8_t)~(1u << n);
+			dsp_clock_check(n);
+		}
+}
+
 /* i2cN_wbuffer_verify: read back (twice at most), count differences */
 static uint8_t trace_detail;  /* #94: record the first mismatch of a write once */
 void dsp_trace(uint8_t core, uint8_t kind, uint8_t reg, uint8_t info);
@@ -86,7 +171,7 @@ static void wbuffer_verify(const struct core *c, uint8_t size, const uint8_t *ex
 		i2c_device_addr = c->adr;
 		i2c_reg = dsp_reg;
 		i2c_size = size;
-		i2c_rbuffer(c->bus);
+		core_read(c);
 		e_count = 0;
 		for (uint8_t ii = 1; ii <= size; ii++)
 			if (expect[ii] != buffer_bytes[ii])
@@ -98,6 +183,7 @@ static void wbuffer_verify(const struct core *c, uint8_t size, const uint8_t *ex
 	if (e_count > 0) {
 		errorcount(BAS_ERRORCOUNT_FW_IFACE_VERIFY);
 		iface_verify_error_count++;
+		clock_suspect |= (uint8_t)(1u << (c - cores));  /* #120 */
 		if (trace_detail) {  /* kind 6: first differing byte (reg = index, info = read), 7: count / expected, 8: bus error */
 			trace_detail = 0;
 			uint8_t ii = 1;
@@ -140,7 +226,8 @@ static uint16_t gap_t[BAS_MODUL_TAS3108_CORES + 1];
 /* PORT (#94): trace of the last DSP accesses, `get system.dsp.trace` = [[ms, core, kind, reg, info], ...]
  * oldest first. kind: 1 verified write (info = attempts, 0 = failed after all), 2 plain write,
  * 3 mixer row, 4 PEEK, 5 wait between PEEK and write (info = ms). After a failed write it records
- * DSP_TRACE_AFTER more and then stops until `set system.dsp.trace=0`. */
+ * DSP_TRACE_AFTER more and then stops until `set system.dsp.trace=0`; kind 10 is always recorded:
+ * register 0 was overwritten (#120), reg = first byte read, info = 1 written back, 0 = failed. */
 #define DSP_TRACE_N 32
 #define DSP_TRACE_AFTER 16
 static struct { uint16_t ms; uint8_t core, kind, reg, info; } trace[DSP_TRACE_N];
@@ -148,7 +235,7 @@ static uint8_t trace_pos, trace_left = 0xFF;
 
 void dsp_trace(uint8_t core, uint8_t kind, uint8_t reg, uint8_t info)
 {
-	if (trace_left == 0)
+	if (trace_left == 0 && kind != 10)
 		return;
 	trace[trace_pos].ms = BOOT_RAW_TO_MS(boot_clock_raw());
 	trace[trace_pos].core = core;
@@ -157,9 +244,15 @@ void dsp_trace(uint8_t core, uint8_t kind, uint8_t reg, uint8_t info)
 	trace[trace_pos].info = info;
 	trace_pos = (uint8_t)((trace_pos + 1) % DSP_TRACE_N);
 	if (trace_left != 0xFF)
-		trace_left--;
+		trace_left -= trace_left != 0;
 	else if (kind == 6)
 		trace_left = DSP_TRACE_AFTER;  /* from the first read-back mismatch on */
+}
+
+static void clock_note(uint8_t core, uint8_t repaired, const uint8_t was[4])
+{
+	dsp_trace(core, 10, was[3], repaired);
+	log_event(LOG_ERROR, LOGM_DSP, LOGE_DSP_CLOCK, (uint8_t)(repaired ? core : core | 0x80), (uint16_t)(was[3] << 8 | was[2]));
 }
 
 void dsp_trace_reset(void)
@@ -236,7 +329,7 @@ static uint8_t verified_write_(const struct core *c, uint8_t size)
 		i2c_device_addr = c->adr;
 		i2c_reg = dsp_reg;
 		i2c_size = size;
-		i2c_wbuffer(c->bus);
+		core_write(c);
 		/* #94: core 1 (the longest program) answered the read-back of an intermediate step written
 		 * without the wait with NACK; after the bus clear it stopped. The wait stays there. */
 		delay_ms(dsp_write_ramp && c != &cores[1] ? FORGE_DSP_RAMP_WRITEDELAY : DSP_WRITEDELAY);
@@ -264,7 +357,7 @@ static void plain_write(const struct core *c, uint8_t reg, uint8_t size, uint8_t
 	i2c_device_addr = c->adr;
 	i2c_reg = reg;
 	i2c_size = size;
-	i2c_wbuffer(c->bus);
+	core_write(c);
 	dsp_core_done((uint8_t)(c - cores), 0);
 	dsp_trace((uint8_t)(c - cores), 2, reg, 1);
 	if (wait)
@@ -337,7 +430,7 @@ void dsp_set_biquad(const uint32_t raw[6])
 		i2c_device_addr = c->adr;
 		i2c_reg = dsp_reg;
 		i2c_size = BAS_DSP_REG_SIZE_BIQUAD;
-		i2c_rbuffer(c->bus);
+		core_read(c);
 		i2c_speed(c->bus, 0);
 		dsp_core_done(dsp_core, 0);
 		uint8_t same = i2c_err == 0 && memcmp(&buffer_bytes[1], &want[1], BAS_DSP_REG_SIZE_BIQUAD) == 0;
@@ -362,7 +455,7 @@ void dsp_get_biquad(uint32_t raw[6])
 	i2c_device_addr = c->adr;
 	i2c_reg = dsp_reg;
 	i2c_size = BAS_DSP_REG_SIZE_BIQUAD;
-	i2c_rbuffer(c->bus);
+	core_read(c);
 	for (uint8_t i = 1; i <= 5; i++)
 		raw[i] = get32((uint8_t)((i - 1) * 4 + 1));
 }
@@ -393,7 +486,7 @@ uint32_t dsp_get_mux(void)
 	i2c_device_addr = c->adr;
 	i2c_reg = dsp_reg;
 	i2c_size = BAS_DSP_REG_SIZE_MUX;
-	i2c_rbuffer(c->bus);
+	core_read(c);
 	return get32(1);
 }
 
@@ -451,7 +544,7 @@ void dsp_get_vum(void)
 	i2c_device_addr = c->adr;
 	i2c_reg = dsp_reg;
 	i2c_size = BAS_DSP_REG_SIZE_VUM;
-	i2c_rbuffer(c->bus);
+	core_read(c);
 }
 
 /* PORT (#51): TAS3108 PEEK (SLES152B 7.4): register 0x06 = [unused, memory, addr high, addr low]
@@ -474,11 +567,11 @@ uint8_t dsp_peek(uint8_t core, uint8_t mem, uint16_t addr, uint8_t out[8])
 	i2c_device_addr = c->adr;
 	i2c_reg = 0x06;
 	i2c_size = 4;
-	i2c_wbuffer(c->bus);
+	core_write(c);
 	i2c_device_addr = c->adr;
 	i2c_reg = 0x07;
 	i2c_size = 8;
-	i2c_rbuffer(c->bus);
+	core_read(c);
 	dsp_core_done(core, 1);
 	dsp_trace(core, 4, (uint8_t)addr, 1);
 	for (uint8_t i = 0; i < 8; i++)

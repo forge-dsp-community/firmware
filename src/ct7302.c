@@ -70,11 +70,26 @@ static uint8_t detect(uint8_t adr, uint8_t rdy)
 	return 1;
 }
 
+/* PORT (#130): restart of the chip with its register table (register 0x9F bit 0, datasheet V0.11). A start of
+ * the MCU alone leaves the CT7302 as it is: on the bench (96ELN PCB 4.0, 30.12.2026) (20) had lost the lock
+ * of its output PLL, the digital input stayed silent over a software restart and came back with this one
+ * followed by the start sequence. */
+static void chip_restart(uint8_t adr)
+{
+	i2c_device_addr = adr;
+	w(BAS_CT7302_REG_RESET_CONFIG, 0x01);
+	delay_ms(10);
+	w(BAS_CT7302_REG_RESET_CONFIG, 0x00);
+}
+#define CHIP_RESTART_MS 100
+
 static void spdif_init_body(void)
 {
 #if BAS_MODUL_CT7302_20 == 1
 	detect(0x20, BAS_CT7302_20_RDY);
 	if (hardware_other & (1u << BAS_CT7302_20_RDY)) {
+		chip_restart(0x20);
+		delay_ms(CHIP_RESTART_MS);
 		i2c_device_addr = 0x20;
 		ct7302_init_sub();
 		ct7302_active_channel = 0x00;
@@ -83,6 +98,8 @@ static void spdif_init_body(void)
 #if BAS_MODUL_CT7302_22 == 1
 	detect(0x22, BAS_CT7302_22_RDY);
 	if (hardware_other & (1u << BAS_CT7302_22_RDY)) {
+		chip_restart(0x22);
+		delay_ms(CHIP_RESTART_MS);
 		i2c_device_addr = 0x22;
 		ct7302_init_sub();
 	}
