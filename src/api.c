@@ -73,10 +73,22 @@ static int16_t dac_mute_last = -1;  /* PORT: mask last written by the API, -1 = 
 
 void api_set_out_mute(void)
 {
-	uint8_t mute_value = storage_mute_out;
+	uint8_t mute_value = 0;
 	for (uint8_t i = 1; i <= api_mute_out_prio_last; i++)
 		mute_value |= api_mute_out_prio[i];
+#if BAS_MODUL_CT7302 > 0
+	/* PORT (#99): S/PDIF output with all outputs muted by the firmware or the mute block; mute.out of the
+	 * preset is per analogue output. Off before the DAC, on after it */
+	uint8_t all = mute_value == api_mute_out_on;
+	if (all)
+		ct7302_spdif_mute(1);
+#endif
+	mute_value |= storage_mute_out;
 	dac_set_mute(mute_value);
+#if BAS_MODUL_CT7302 > 0
+	if (!all)
+		ct7302_spdif_mute(0);
+#endif
 	dac_mute_last = mute_value;
 }
 

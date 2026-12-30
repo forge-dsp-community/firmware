@@ -11,6 +11,7 @@ void ct7302_20_set_vol(uint8_t channel, uint8_t value);  /* register = 255 - val
 uint8_t ct7302_20_get_mux(void);
 void ct7302_22_set_mux(uint8_t channel);
 uint8_t ct7302_spdif_out_dsp(void);          /* PORT (#82): S/PDIF out carries DSP outputs 7/8 */
+void ct7302_spdif_mute(uint8_t on);          /* PORT (#99): acts only while S/PDIF out carries the DSP */
 uint8_t ct7302_set_spdif_out(uint8_t dsp);   /* 0 = refused (no second CT7302, four channel option) */
 uint8_t ct7302_spdif_rate(void);             /* PORT (#83): S/PDIF output rate in kHz, 0 = reference clock */
 uint8_t ct7302_set_spdif_rate(uint8_t khz);  /* 0 = refused (rate not in the table, no second CT7302) */

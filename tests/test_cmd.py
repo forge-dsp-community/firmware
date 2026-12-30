@@ -822,6 +822,47 @@ class Ct7302Test(unittest.TestCase):
                          ["@i2c1: S 20 P"] + ct7302_init_transfers(0x20))
         self.assertEqual(out[1 + len(ct7302_init_transfers(0x20))], "@i2c1: S 22 P")
 
+    def test_spdif_out_mute(self):
+        """#99: with the DSP on the S/PDIF output, CT7302 0x22 is silent while the firmware or the mute block
+        mutes all outputs, over a ramp; mute.out and a mute of some outputs leave it alone"""
+        f = "V40-96ELN"
+        regs = "#regs=1,22,11"
+        def vol(lines, out=1):
+            ee = bytearray(image(f)); ee[0x0F14] = out
+            p, _ = run(f, ["#i2cdev=1,20", "#i2cdev=1,22", "#i2cdev=2,90", "#spdif_init", "#dac_init", "#store_init", "#events_init",
+                           "1|set.1 preset.erase=0", "1|set.1 preset.erase=1", "#modc_init"] + lines, eeprom=bytes(ee), want_eeprom=True)
+            self.assertEqual((p.returncode, p.stderr), (0, ""))
+            r = [l[6 + 2 * 9:6 + 2 * 11] for l in p.stdout.splitlines() if l.startswith("@regs")]
+            return r, p.stdout
+        loop = ["#mainloop"] * 200
+        load = ["#preset_load=0"]
+        on, off = "0000", "ffff"
+        r, _ = vol([regs] + load + [regs, "1|set.1 preset.loaded=1", "#mainloop", "#mainloop", regs] + loop + [regs])
+        self.assertEqual([x.lower() for x in r], [off, on, off, on])        # start, playing, preset change
+        r, _ = vol(load + loop + [f"1|set.1 mute.out.{n}=1" for n in range(1, 9)] + [regs])
+        self.assertEqual(r, [on])
+        block = lambda mask: load + loop + ["1|set.1 modc.6=[1,84,%02X000000,70,0,0,0,00000000]" % mask, "1|set.1 event.70.value=1"] + loop + \
+            [regs, "1|set.1 event.70.value=0"] + loop + [regs]
+        self.assertEqual([x.lower() for x in vol(block(255))[0]], [off, on])
+        self.assertEqual(vol(block(5))[0], [on, on])
+        # the damaged values frame (#97)
+        a = table_words(f, "data_store_addr_values")[1] + consts(f, "STORAGE_VOL_OUT_BASE")[0] - 1
+        r, _ = vol(load + loop + [f"#ee_xor=0,{a},55", "#preset_load=1"] + loop + [regs])
+        self.assertEqual([x.lower() for x in r], [off])
+        # ramp: in steps of at most 4 dB, down before the DAC mutes, up after it plays again
+        _, out = vol(load + loop + ["#i2clog=1", "1|set.1 mixer.in=2"] + loop + ["#i2clog=0"])
+        log = [l for l in out.splitlines() if re.match(r"@i2c1: S 22 09 |@i2c2: S 90 ", l)]
+        way = [int(l.split()[4], 16) for l in log if " 22 09 " in l]
+        down, up = way[:len(way) // 2], way[len(way) // 2:]
+        self.assertEqual((down, down[-1]), (sorted(down), 0xFF))
+        self.assertEqual((up, up[-1]), (sorted(up, reverse=True), 0x00))
+        self.assertLessEqual(max(abs(x - y) for x, y in zip(way, [0] + way)), 8)
+        self.assertIn(" 22 09 ", log[0])
+        self.assertIn(" 22 09 ", log[-1])
+        # with the input scan nothing is written there
+        r, _ = vol(load + loop + [regs, "#preset_load=1", regs], out=0xFF)
+        self.assertEqual(r[0], r[1])
+
     def test_spdif_out_from_dsp(self):
         """#82: system.spdif.out=1 sets the second CT7302 (0x22) on I2S IN-2 (DSP outputs 7/8) and
         stops the input scan on it; 0 scans again; refused with the four channel option"""
@@ -838,7 +879,7 @@ class Ct7302Test(unittest.TestCase):
         self.assertEqual(regs[0], regs[1])                       # the scan leaves it alone
         self.assertEqual(ee[0x0F14], 1)
         # PORT (#82): with the DSP output 0 dB at the CT7302 (registers 9/10), with the scan the start value
-        p3, _ = run(f, pre + ["#regs=1,22,11", "1|set.1 system.spdif.out=1", "#regs=1,22,11", "1|set.1 system.spdif.out=0", "#regs=1,22,11"],
+        p3, _ = run(f, pre + ["#regs=1,22,11", "1|set.1 system.spdif.out=1"] + ["#mainloop"] * 200 + ["#regs=1,22,11", "1|set.1 system.spdif.out=0", "#regs=1,22,11"],
                     eeprom=image(f), want_eeprom=True)
         vol = [(l[6 + 2 * 9:6 + 2 * 10], l[6 + 2 * 10:6 + 2 * 11]) for l in p3.stdout.splitlines() if l.startswith("@regs")]
         self.assertEqual(vol[1:], [("00", "00"), ("24", "24")], vol)          # (the host model starts at 0)
