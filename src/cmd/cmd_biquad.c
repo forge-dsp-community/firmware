@@ -204,12 +204,16 @@ static void set_bq_ch(void)
 			old.b = (uint16_t)(buffer_bytes[9] | buffer_bytes[10] << 8);
 		}
 		chkvalues();
-		copyvalues();
-		store_save_bqtv();
 		calc();
 		to = calc_in;
 		dsp_bq_calcto5coeff();
 		dsp_bq_convert2raw(raw);
+		if (!dsp_bq_raw_ok(raw)) {  /* PORT (#99): checked before anything is stored */
+			cmd_error_cmd_oor();
+			break;
+		}
+		copyvalues();
+		store_save_bqtv();
 		raw_to_buffer(raw);
 		store_save_bq();
 		if (!fade || !bqramp_start(store_bq_nr, &old, &to)) {
@@ -233,6 +237,10 @@ static void set_bq_ch(void)
 					p++;
 				if (*p == ',')
 					p++;
+			}
+			if (!dsp_bq_raw_ok(raw)) {  /* PORT (#99): was stored and answered with ok, never written */
+				cmd_error_cmd_oor();
+				break;
 			}
 			raw_to_buffer(raw);
 			store_save_bq();

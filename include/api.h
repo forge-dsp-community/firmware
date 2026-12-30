@@ -14,6 +14,8 @@ extern uint32_t store_mix_changed;  /* bit n: mixer register n of the loaded pos
 #define api_mute_out_on  0xFF
 #define api_mute_out_off 0x00
 #define api_mute_out_prio_hardware 4
+#define api_mute_out_prio_data     5  /* PORT (#97): the values frame of the preset is damaged (store.c) */
+#define api_mute_out_prio_last     5
 uint8_t api_get_out_mute_prio(uint8_t prio);
 #define api_mute_out_prio_system   3
 #define api_mute_out_prio_change   2

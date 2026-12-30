@@ -3,6 +3,7 @@
  * License: CC BY-NC-SA 4.0 (derived from the Forge DSP firmware, Mark Duprau).
  */
 #include "boottime.h"
+#include "api.h"
 #include "cmd.h"
 #include "flavour_data.h"
 #include "i2c.h"
@@ -24,6 +25,7 @@ uint16_t hardware_other;
 static uint8_t store_pending, store_quiet;
 #define PENDING_FRAME 1
 #define PENDING_LIMITER 2
+uint8_t store_values_bad;  /* PORT (#97) */
 
 #define STORE_RDY (hardware_other & (1u << BAS_AT24C512_STORE_RDY))
 #define BUS 1  /* #5 */
@@ -265,6 +267,55 @@ void store_load_bq(void)
 	}
 }
 
+/* store_load_bq into raw, read again on a checksum error; 0 = damaged */
+static uint8_t load_bq_checked(uint32_t raw[6])
+{
+	for (uint8_t attempt = 0;; attempt++) {
+		uint16_t before = store_chksum_error;
+		store_load_bq();
+		if (before == store_chksum_error)
+			break;
+		if (attempt == 3)
+			return 0;
+	}
+	for (uint8_t i = 1; i <= 5; i++) {
+		uint8_t at = (uint8_t)((i - 1) * 4 + 1);
+		raw[i] = buffer_bytes[at] | (uint32_t)buffer_bytes[at + 1] << 8 |
+		         (uint32_t)buffer_bytes[at + 2] << 16 | (uint32_t)buffer_bytes[at + 3] << 24;
+		if (raw[i] >= 0xF8000000UL)  /* a negative value stored with 32 bits: the DSP takes the lower 28 */
+			raw[i] &= 0x0FFFFFFFUL;
+	}
+	return dsp_bq_raw_ok(raw);
+}
+
+/* PORT (#97): what plays in place of the damaged biquad store_bq_nr. The original wrote the damaged
+ * coefficients (up to +24 dB, unstable). An EQ, shelf, notch or phase filter, and one that is switched off
+ * or was never written, becomes a pass-through. Without a high or low pass a tweeter would get the full
+ * range, so these (and unknown types) become silence, only for the channel they are in. Writing
+ * the biquad again brings the channel back. */
+static void replace_bq(uint32_t raw[6])
+{
+	dsp_bq_default(raw);
+	store_load_bqtv();
+	if (!(buffer_bytes[2] & (1u << BAS_DSP_BQ_FLAGS_ALL_PASS)))
+		return;
+	switch (buffer_bytes[1]) {
+	case BAS_DSP_BQTYPE_ALL_PASS:
+	case BAS_DSP_BQTYPE_EQ_Q_FACTOR:
+	case BAS_DSP_BQTYPE_EQ_BANDWIDTH:
+	case BAS_DSP_BQTYPE_BASS_SHELF:
+	case BAS_DSP_BQTYPE_TREBLE_SHELF:
+	case BAS_DSP_BQTYPE_NOTCH:
+	case BAS_DSP_BQTYPE_PHASESHIFT:
+	case DSP_BQTYPE_ALLPASS_1:
+	case DSP_BQTYPE_PHASE_ANGLE:
+	case 0xFF:  /* never written */
+		break;
+	default:
+		raw[5] = 0;
+	}
+}
+
 /* PORT (#77): one stored biquad (virtual number nr) of the loaded preset into the DSP */
 void store_restore_biquad(uint16_t nr)
 {
@@ -272,27 +323,11 @@ void store_restore_biquad(uint16_t nr)
 	store_bq_nr = nr;
 	dsp_bq_virt_nr = nr;
 	store_load_bqtype();
-	if (buffer_byte > 0) {
-		uint8_t e_count = 0;
-		uint16_t e_store;
-		do {
-			e_store = store_chksum_error;
-			store_load_bq();
-			if (store_chksum_error > e_store) {
-				if (e_count > 2) {
-					errorcount(BAS_ERRORCOUNT_FW_DATA_CHKSUM_HARD);
-					break;
-				}
-				e_count++;
-			}
-		} while (e_store != store_chksum_error);
-		for (uint8_t i = 1; i <= 5; i++) {
-			uint8_t at = (uint8_t)((i - 1) * 4 + 1);
-			raw[i] = buffer_bytes[at] | (uint32_t)buffer_bytes[at + 1] << 8 |
-			         (uint32_t)buffer_bytes[at + 2] << 16 | (uint32_t)buffer_bytes[at + 3] << 24;
-		}
-	} else {
+	if (buffer_byte == 0) {
 		dsp_bq_default(raw);
+	} else if (!load_bq_checked(raw)) {
+		errorcount(BAS_ERRORCOUNT_FW_DATA_CHKSUM_HARD);
+		replace_bq(raw);
 	}
 	dsp_calc_core();  /* dsp_set_biquad_calc */
 	dsp_calc_reg();
@@ -310,22 +345,46 @@ void store_restore_biquad_raw(void)
 	store_bq_nr = (uint16_t)(flow_bq_max() + 1);
 }
 
-/* store_load_values_all, read again on a checksum error */
+void store_values_valid(void)
+{
+	store_values_bad = 0;
+	api_set_out_mute_prio(api_mute_out_prio_data, api_mute_out_off);
+}
+
+/* store_load_values_all, read again on a checksum error.
+ * PORT (#97): a frame that stays damaged is discarded (the original played it: levels up to +16 dB,
+ * then unmuted). The defaults have all outputs off; the mute covers the time until the frame is valid */
 void store_load_values_checked(void)
 {
-	uint8_t e_count = 0;
-	uint16_t e_store;
-	do {
-		e_store = store_chksum_error;
+	for (uint8_t attempt = 0; attempt < 4; attempt++) {
+		uint16_t before = store_chksum_error;
 		store_load_values_all();
-		if (store_chksum_error > e_store) {
-			if (e_count > 2) {
-				errorcount(BAS_ERRORCOUNT_FW_PRESET_LOAD);
-				break;
-			}
-			e_count++;
+		if (before == store_chksum_error) {
+			store_values_valid();
+			return;
 		}
-	} while (e_store != store_chksum_error);
+	}
+	errorcount(BAS_ERRORCOUNT_FW_PRESET_LOAD);
+	store_values_bad = 1;
+	api_set_out_mute_prio(api_mute_out_prio_data, api_mute_out_on);
+	store_reset_values();
+}
+
+/* the stored values frame of the loaded preset has a valid checksum (RAM stays as it is) */
+static __attribute__((noinline)) uint8_t stored_values_ok(void)  /* its buffer only on the stack here */
+{
+	const uint16_t a = BAS_LOOKUP_W(data_store_addr_values, store_preset);
+	uint16_t crc = 0;
+	uint8_t part[32];
+	for (uint16_t off = 0; off < BAS_STORAGE_CHKSUM_BASE - 1; off += sizeof part) {
+		uint16_t left = (uint16_t)(BAS_STORAGE_CHKSUM_BASE - 1 - off);
+		uint8_t n = left < (uint16_t)sizeof part ? (uint8_t)left : (uint8_t)sizeof part;
+		if (!i2c_ee_read(BUS, BAS_EEPROM_ADR_W, (uint16_t)(a + off), part, n))
+			return 0;
+		crc = bas_crc16_more(crc, part, n);
+	}
+	return i2c_ee_read(BUS, BAS_EEPROM_ADR_W, (uint16_t)(a + BAS_STORAGE_CHKSUM_BASE - 1), part, 2) &&
+	       crc == (part[0] | (uint16_t)part[1] << 8);
 }
 
 void store_load_preset(void)
@@ -367,8 +426,17 @@ void store_flush(void)
 	store_pending = 0;
 	if (p & PENDING_LIMITER)
 		limiter_store();
-	if ((p & PENDING_FRAME) && store_preset < BAS_MODUL_MAX_PRESET)  /* none loaded yet: no place, the load replaces the frame */
-		store_save_values_all();
+	if (!(p & PENDING_FRAME) || store_preset >= BAS_MODUL_MAX_PRESET)  /* none loaded yet: no place, the load replaces the frame */
+		return;
+	/* PORT (#97): RAM holds defaults because the frame was not readable. If it is now (a passing fault), a
+	 * change must not replace the tuning by them: it stays muted until the next load. If it is really
+	 * damaged, there is nothing to lose: the change is stored with the defaults and ends the mute */
+	if (store_values_bad) {
+		if (stored_values_ok())
+			return;
+		store_values_valid();
+	}
+	store_save_values_all();
 }
 
 void store_mainloop(void)

@@ -1538,9 +1538,11 @@ class DelayCmdTest(LinesMixin, unittest.TestCase):
     def test_blank_storage_takes_no_memory(self):
         """#53: storage never written (32767) must not block setting a delay."""
         f = "V40-96ELN"
-        out = self.lines(f, BiquadCmdTest.PRE + ["1|get.1 delay.in", "1|set.1 delay.in.1=100", "1|get.1 delay.in.1", "1|get.1 delay.left"])
+        base, = consts(f, "STORAGE_DELAY_IN_BASE")
+        blank = [f"#store_set={base + i},255" for i in range(16)]
+        out = self.lines(f, BiquadCmdTest.PRE + blank + ["1|get.1 delay.in", "1|set.1 delay.in.1=100", "1|get.1 delay.in.1", "1|get.1 delay.left"])
         out = [l for l in out if "delay" in l]
-        self.assertIn("32767", out[0])                                    # the harness storage is blank
+        self.assertIn("32767", out[0])                                    # as read from blank storage
         self.assertIn("ok", out[1])
         self.assertIn("delay.in.1=100", out[2])
         dsp1 = int(out[3].split("[")[1].split(",")[0])
@@ -1948,7 +1950,7 @@ class ClicklessTest(LinesMixin, unittest.TestCase):
     def dip_run(self, ch, slot, before, cmd, passes=40):
         """-> (mute lines, [(level block, biquad block)] right after the command and after every pass, busy)"""
         b, v = self.block(ch, slot), self.vol_block(ch)
-        cmds = [f"1|set.1 biquad.{ch}.{slot}.calc={before}"] + self.settle() + ["#mainloop"] * 200 + [v, b, "#mutechg",
+        cmds = [f"1|set.1 gain.out.{ch}=223", f"1|set.1 biquad.{ch}.{slot}.calc={before}"] + self.settle() + ["#mainloop"] * 200 + [v, b, "#mutechg",
                 f"1|set.1 biquad.{ch}.{slot}.calc={cmd}", "#mutechg", v, b, "1|get.1 biquad.clickless.busy"]
         cmds += sum([["#bqramp", v, b] for _ in range(passes)], []) + ["1|get.1 biquad.clickless.busy"]
         out = self.lines(self.F, self.PRE + cmds)
@@ -1983,7 +1985,8 @@ class ClicklessTest(LinesMixin, unittest.TestCase):
     def test_dip_shared_by_a_group(self):
         """an order change writes several biquads of one channel: one dip for all of them"""
         b4, v = self.block(1, 4), self.vol_block(1)
-        cmds = ["1|set.1 biquad.1.3.calc=[9,80,0,707,0,128]", "1|set.1 biquad.1.4.calc=[0,0,0,0,0,0]"] + self.settle(200)
+        cmds = ["1|set.1 gain.out.1=223", "1|set.1 biquad.1.3.calc=[9,80,0,707,0,128]",
+                "1|set.1 biquad.1.4.calc=[0,0,0,0,0,0]"] + self.settle(200)
         cmds += [v, "1|set.1 biquad.1.3.calc=[13,80,0,1307,0,128]", "1|set.1 biquad.1.4.calc=[13,80,0,541,0,128]"]
         cmds += sum([["#bqramp", v] for _ in range(60)], []) + [b4]
         out = self.lines(self.F, self.PRE + cmds)
@@ -4219,7 +4222,7 @@ class PresetLoadTest(unittest.TestCase):
                 at24[bqtvs[p] + (nr + 1) * 10 - 1] = 0
         for nr in (1, 200, 536):                           # three bands in preset 0 only
             at24[bqtvs[0] + (nr + 1) * 10 - 1] = 1
-            data = bytes(rnd.randrange(256) for _ in range(20))
+            data = bytes(rnd.randrange(256 if i % 4 else 16) for i in range(20))  # 28-bit coefficients
             a = bqbase + (nr - offs[core_t[nr]]) * 22
             dspee[core_t[nr]][a:a + 22] = xmodem(data[::-1]).to_bytes(2, "big") + data
         with tempfile.TemporaryDirectory() as d:
@@ -4274,7 +4277,7 @@ class PresetLoadTest(unittest.TestCase):
         stored = {}
         for nr in (1, 200, 536):
             at24[bqtv + (nr + 1) * 10 - 1] = 1                      # store_load_bqtype
-            data = bytes(rnd.randrange(256) for _ in range(20))     # bytes as sent to the DSP
+            data = bytes(rnd.randrange(256 if i % 4 else 16) for i in range(20))  # bytes as sent to the DSP, 28-bit words
             crc = xmodem(data[::-1])                                 # crc16(buffer_bytes(1..20))
             core = core_t[nr]
             a = bqbase + (nr - offs[core]) * 22
@@ -4314,6 +4317,163 @@ class PresetLoadTest(unittest.TestCase):
         volreg = table_bytes(f, "data_es90x8pro_vol_reg")
         self.assertEqual([regs[volreg[ch]] for ch in range(1, 9)], [0, 0, 0xFF, 0, 0, 0, 0, 0])
         self.assertNotIn("PIN_CPU_POWER_CTRL_OUT=1", out)
+
+
+@unittest.skipUnless(available("V40-96ELN"), "native harness not built")
+class DamagedPresetTest(unittest.TestCase):
+    """#97: a damaged biquad or values frame in the preset storage never reaches the DSP;
+    #99: biquad cache, order of biquad.CH.N.calc/.raw, NaN"""
+    F = "V41-96ELN-3"
+    BYPASS = "0080000000000000000000000000000000000000"
+    SILENT = "00" * 20
+    START = ["#i2cdsp=1,68", "#i2cdsp=2,68", "#i2cdsp=2,6A", "#i2cdev=2,90", "#dsp_detect", "#dac_init"]
+    # presets 0 and 1 with defaults, output 1 of preset 0 at 200
+    PRE = START + ["#store_init", "1|set.1 preset.erase=0", "1|set.1 preset.erase=1", "#preset_load=0",
+                   "1|set.1 gain.out.1=200", "#store_loop=20"]
+    MUTE = "#regs=2,90,24"
+
+    def place(self, ch, n):
+        """-> (core, address of the stored biquad of preset 0, #block line)"""
+        nr = table_words(self.F, "data_flow_ch_bq_offsets")[ch] + n
+        core = table_bytes(self.F, "data_flow_dsp_bq_core")[nr]
+        a = table_words(self.F, "data_store_addr_bq")[0] + \
+            (nr - table_words(self.F, "data_flow_bq_storage_offset")[core]) * 22
+        bus, adr = {1: (1, 0x68), 2: (2, 0x68), 3: (2, 0x6A)}[core]
+        return core, a, f"#block={bus},{adr:02X},{table_bytes(self.F, 'data_flow_dsp_bq_reg')[nr]:02X},20"
+
+    def go(self, lines, at24=False):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.run([os.path.join(NATIVE, f"cmd-{self.F}")], capture_output=True, text=True, timeout=10,
+                               input="\n".join(([f"#at24out={d}/o.bin"] if at24 else []) + self.PRE + lines) + "\n")
+            self.assertEqual((p.returncode, p.stderr), (0, ""))     # stderr: findings of the sanitizers
+            ee = pathlib.Path(d, "o.bin").read_bytes() if at24 else None
+        return p.stdout, [l[7:] for l in p.stdout.splitlines() if l.startswith("@block:")], ee
+
+    def muted(self, out):
+        """per #regs line: which of the 8 outputs the DAC mutes"""
+        volreg = table_bytes(self.F, "data_es90x8pro_vol_reg")
+        return [[bytes.fromhex(l[6:])[volreg[ch]] == 0xFF for ch in range(1, 9)]
+                for l in out.splitlines() if l.startswith("@regs:")]
+
+    def test_damaged_biquad(self):
+        for values, want in (("[1,1000,60,1414,0,128]", self.BYPASS),        # EQ
+                             ("[14,100,60,707,0,128]", self.BYPASS),         # shelf
+                             ("[9,3000,0,707,0,128]", self.SILENT),          # high pass: never the full range
+                             ("[3,80,0,707,0,128]", self.SILENT),            # low pass
+                             ("[9,3000,0,707,0,0]", self.BYPASS)):           # switched off
+            for ch in (1, 5, 35):
+                with self.subTest(values=values, ch=ch):
+                    core, a, blk = self.place(ch, 2)
+                    out, b, _ = self.go([f"1|set.1 biquad.{ch}.2.calc={values}", blk, f"#ee_xor={core},{a + 9},64",
+                                         "#preset_load=1", "1|set.1 system.errors=0", "#preset_load=0", blk, self.MUTE,
+                                         "1|get.1 system.errors", f"1|set.1 biquad.{ch}.2.calc={values}", blk])
+                    self.assertEqual(b[1], want)
+                    self.assertEqual(self.muted(out), [[False] * 8])         # the other channels play
+                    self.assertIn("[65,1]", out)
+                    self.assertEqual(b[2], b[0])                             # written again: as before
+
+    def test_valid_checksum_but_no_coefficients(self):
+        """more than 28 bits (NaN of an older firmware) is refused; a value sign-extended to 32 bits is the same one"""
+        core, a, blk = self.place(1, 2)
+        def stored(words):  # A2 A1 B2 B1 B0
+            new = b"".join(w.to_bytes(4, "big") for w in reversed(words))
+            return xmodem(new[::-1]).to_bytes(2, "big") + new
+        old = stored([0, 0, 0, 0, 0x00800000])
+        for words, want in (([0x80000000, 0, 0, 0, 0x00800000], self.SILENT),
+                            ([0xFF800001, 0, 0, 0, 0x00700000], "007000000000000000000000000000000F800001")):
+            new = stored(words)
+            x = [f"#ee_xor={core},{a + i},{p ^ q}" for i, (p, q) in enumerate(zip(old, new))]
+            _, b, _ = self.go(["1|set.1 biquad.1.2=[3,3000,0,707,0,128]"] + x + ["#preset_load=1", "#preset_load=0", blk])
+            self.assertEqual(b, [want])
+
+    def frame(self):
+        fs, vol = consts(self.F, "STORAGE_FRAMESIZE", "STORAGE_VOL_OUT_BASE")
+        base = table_words(self.F, "data_store_addr_values")[0]
+        return base, fs, base + vol - 1
+
+    def test_damaged_values(self):
+        base, fs, vol = self.frame()
+        lvl = [f"#block={ {1: '1,68', 2: '2,68', 3: '2,6A'}[c]},{r:02X},4" for c, r in
+               zip(table_bytes(self.F, "data_flow_dsp_output_vol_dsp")[1:9], table_bytes(self.F, "data_flow_dsp_output_vol_reg")[1:9])]
+        bad = [f"#ee_xor=0,{vol},55", "#preset_load=1", "1|set.1 system.errors=0", "#preset_load=0"]   # 200 -> 255 = +16 dB
+        out, b, ee = self.go(bad + lvl + [self.MUTE, "1|get.1 system.errors", "#store_loop=20", self.MUTE], at24=True)
+        self.assertEqual(b, ["00000000"] * 8)                        # all outputs off in the DSP
+        self.assertEqual(self.muted(out), [[True] * 8] * 2)          # and muted, also later
+        self.assertIn("[66,1]", out)
+        self.assertEqual(ee[vol], 255)                               # nothing stored by itself
+        # a change is stored with the defaults and ends the mute
+        out, _, ee = self.go(bad + ["1|set.1 gain.out.2=190", self.MUTE, "#store_loop=20", self.MUTE], at24=True)
+        self.assertEqual(self.muted(out), [[True] * 8, [False] * 8])
+        self.assertEqual(list(ee[vol:vol + 3]), [0, 190, 0])
+        # another preset, or erasing this one, ends it too
+        out, _, _ = self.go(bad + ["#preset_load=1", self.MUTE])
+        self.assertEqual(self.muted(out), [[False] * 8])
+        out, _, _ = self.go(bad + ["1|set.1 preset.erase=0", self.MUTE])
+        self.assertEqual(self.muted(out), [[False] * 8])
+
+    def test_passing_read_fault_keeps_the_tuning(self):
+        """the frame could not be read, but it is fine: a change must not store the defaults over it"""
+        base, fs, vol = self.frame()
+        fault = f"#ee_xor=0,{vol},55"
+        _, _, want = self.go([], at24=True)
+        for change in ("1|set.1 gain.out.2=190", "1|set.1 preset.erase=1"):
+            out, _, ee = self.go([fault, "#preset_load=1", "#preset_load=0", fault, change, "#store_loop=20"], at24=True)
+            self.assertEqual(ee[base:base + fs], want[base:base + fs], change)
+        self.assertEqual(ee[vol], 200)
+
+    def test_limiter_is_stored_without_the_frame(self):
+        """#109 with #97: the limiter values belong to the device: stored also while the frame is damaged or only
+        was not readable, and storing them neither ends the mute nor stores the defaults"""
+        base, fs, vol = self.frame()
+        fault = f"#ee_xor=0,{vol},55"
+        load = ["#preset_load=1", "#preset_load=0"]
+        for passing in (False, True):
+            lines = self.PRE + [fault] + load + ([fault] if passing else [])
+            lines += (["1|set.1 gain.out.2=190"] if passing else []) + ["1|set.1 system.dsp.limiter.3=-60", "#store_loop=20", self.MUTE]
+            p, ee = run(self.F, lines, want_eeprom=True)
+            self.assertEqual(self.muted(p.stdout), [[True] * 8], passing)
+            out, _ = run(self.F, ["1|get.1 system.dsp.limiter"], eeprom=ee, want_eeprom=True)
+            self.assertIn("system.dsp.limiter=[0,0,-60,0,0,0,0,0]", out.stdout, passing)
+
+    def test_same_crc_other_coefficients(self):
+        """#99: two sets of coefficients with the same CRC-16: the second one was never written"""
+        import random
+        rnd, seen = random.Random(1), {}
+        while True:
+            w = tuple(rnd.randrange(1 << 28) for _ in range(5))
+            k = xmodem(b"".join(v.to_bytes(4, "little") for v in w)) | 1
+            if k in seen:
+                break
+            seen[k] = w
+        _, _, blk = self.place(1, 2)
+        cmd = ['1|set.1 biquad.1.2.raw=[' + ",".join(f'"{v:08X}"' for v in x) + "]" for x in (seen[k], w)]
+        out, b, _ = self.go([cmd[0], blk, "#bq_count", cmd[1], blk, "#bq_count", cmd[1], blk, "#bq_count"])
+        self.assertEqual(b, [b"".join(v.to_bytes(4, "big") for v in reversed(x)).hex().upper() for x in (seen[k], w, w)])
+        n = [int(l.split("written=")[1].split()[0]) for l in out.splitlines() if l.startswith("@bq_count")]
+        self.assertEqual([n[1] - n[0], n[2] - n[1]], [1, 0])         # the same coefficients: read, not written
+
+    def test_raw_i2c_write_voids_the_cache(self):
+        _, _, blk = self.place(1, 2)
+        bus, adr, reg, _ = blk[7:].split(",")
+        out, b, _ = self.go([f"1|set.1 i2c.{bus}.{int(adr, 16)}.buffer=[{int(reg, 16)},1,2,3,4]", blk,
+                             "1|set.1 biquad.1.2.calc=[0,0,0,0,0,128]", blk])
+        self.assertTrue(b[0].startswith("01020304"), b)
+        self.assertEqual(b[1], self.BYPASS)
+
+    def test_refused_raw_is_not_stored(self):
+        """#99: was stored with a valid checksum and answered with ok, only the DSP did not get it"""
+        _, _, blk = self.place(1, 2)
+        out, b, _ = self.go(['1|set.1 biquad.1.2.raw=["1","2","3","4","00700000"]', blk,
+                             '1|set.1 biquad.1.2.raw=["80000000","2","3","4","00700000"]', blk,
+                             "1|set.1 biquad.1.2=[1,1000,0,707,0,128]", "#preset_load=1", "#preset_load=0", blk])
+        self.assertIn("biquad.1.2.raw command out of range", out)
+        self.assertEqual(b, ["0070000000000004000000030000000200000001"] * 3)
+
+    def test_nan_is_marked(self):
+        """#99: EQ with Q = 0: no conversion of NaN (undefined; the sanitizer reports it), refused by dsp_bq_raw_ok"""
+        out, _, _ = self.go(["#bq_dbl=1,0,3,0,0"])
+        self.assertIn("80000000", [l for l in out.splitlines() if l.startswith("@bqd:")][0])
 
 
 if __name__ == "__main__":

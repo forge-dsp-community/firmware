@@ -348,6 +348,10 @@ void dsp_bq_calcto5coeff(void)
  * against biquad...raw of a device (+-1 LSB). */
 uint32_t dsp_math_to523(double v)
 {
+	/* PORT (#99): converting NaN or a value beyond int32 is undefined in C: the host gives INT32_MIN, which
+	 * dsp_bq_raw_ok refuses, the AVR may give a valid looking 0. The comparison is false for NaN */
+	if (!(v >= -16.0 && v < 16.0))
+		return DSP_RAW_INVALID;
 	double d = v * 8388608.0;
 	int32_t value223 = (int32_t)d;
 	uint32_t value227 = (uint32_t)value223 + 134217728UL;
@@ -379,6 +383,8 @@ void dsp_bq_default(uint32_t raw[6])
 
 static uint32_t to523f(float v)
 {
+	if (!(v >= -16.0f && v < 16.0f))  /* #99, as dsp_math_to523 */
+		return DSP_RAW_INVALID;
 	int32_t value223 = (int32_t)(v * 8388608.0f);
 	return ((uint32_t)value223 + 134217728UL) ^ 0x08000000UL;
 }

@@ -23,6 +23,7 @@ void dsp_bq_calc_type(uint8_t type);   /* select case dsp_bq_cache_type (cmd_set
 void dsp_bq_calcto5coeff(void);
 /* coefficients 1..5 -> 5.23 two's complement in 28 bits, buffer_dwords(1..5) */
 void dsp_bq_convert2raw(uint32_t raw[6]);
+#define DSP_RAW_INVALID 0x80000000UL    /* PORT (#99): NaN or not within -16..16: refused by dsp_bq_raw_ok */
 uint32_t dsp_math_to523(double v);
 uint8_t dsp_bq_raw_ok(const uint32_t raw[6]);  /* PORT (#94): every coefficient within 28 bits */
 /* PORT: float coefficients for an intermediate clickless step (EQ, EQ bandwidth, shelves from 200 Hz);
