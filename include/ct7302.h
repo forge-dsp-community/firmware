@@ -9,6 +9,8 @@ void spdif_init(void);                       /* ct7302/20 and /22 init.bas */
 void ct7302_20_set_mux(uint8_t channel);     /* input; with usb_at_i2s: 1 -> RX5 */
 void ct7302_20_set_vol(uint8_t channel, uint8_t value);  /* register = 255 - value */
 uint8_t ct7302_20_get_mux(void);
+uint8_t ct7302_20_changed(void);             /* PORT (#134): 1 = settings are no longer those of the start */
+void ct7302_20_repair(void);                 /* restart, start sequence, volume and input; about 0.1 s, outputs muted by the caller */
 void ct7302_22_set_mux(uint8_t channel);
 uint8_t ct7302_spdif_out_dsp(void);          /* PORT (#82): S/PDIF out carries DSP outputs 7/8 */
 void ct7302_spdif_mute(uint8_t on);          /* PORT (#99): acts only while S/PDIF out carries the DSP */

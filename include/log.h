@@ -27,6 +27,7 @@
 #define LOGE_SYS_START       1  /* p1 = MCU reset flags (RST.STATUS), p2 = boot cycles high word (0) */
 #define LOGE_SYS_DSP_RESTART 2  /* p1 = hardware_dsp found, p2 = a core reported an error state */
 #define LOGE_SYS_HW_MISMATCH 3  /* p1 = hardware_dsp, p2 = hardware_other */
+#define LOGE_SYS_SPDIF       4  /* #134: settings of CT7302 0x20 were overwritten: p1 = 1 restored, 0 = failed, p2 = register 0x8E before */
 #define LOGE_DSP_EEPROM      1  /* p1 = core, p2 = verify (1 ok, 2 wrong) | written << 8 */
 #define LOGE_DSP_CORE        2  /* p1 = core, p2 = state byte 1 | found << 8 */
 #define LOGE_DSP_BUS_CLEARED 3  /* SDA low after the EEPROM work: p1 = bus, p2 = core */

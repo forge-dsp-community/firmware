@@ -81,6 +81,9 @@ void loopcall(uint16_t bits)
 		if (PIN_READ(PIN_OPTION_SPDIF_4CH) == 0x00)
 			T(LT_SPDIF, events_spdif_mainloop());
 #endif
+#if BAS_MODUL_CT7302 > 0
+		T(LT_SPDIF, events_spdif_watch());   /* PORT (#134) */
+#endif
 		watchdog_kick();
 	}
 	if (B(timer_tce0_div_41))

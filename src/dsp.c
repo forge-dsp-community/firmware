@@ -227,7 +227,8 @@ static uint16_t gap_t[BAS_MODUL_TAS3108_CORES + 1];
  * oldest first. kind: 1 verified write (info = attempts, 0 = failed after all), 2 plain write,
  * 3 mixer row, 4 PEEK, 5 wait between PEEK and write (info = ms). After a failed write it records
  * DSP_TRACE_AFTER more and then stops until `set system.dsp.trace=0`; kind 10 is always recorded:
- * register 0 was overwritten (#120), reg = first byte read, info = 1 written back, 0 = failed. */
+ * register 0 was overwritten (#120), reg = first byte read, info = 1 written back, 0 = failed; so is 11:
+ * settings of CT7302 0x20 were overwritten (#134), core 0, reg = its register 0x8E, info as for 10. */
 #define DSP_TRACE_N 32
 #define DSP_TRACE_AFTER 16
 static struct { uint16_t ms; uint8_t core, kind, reg, info; } trace[DSP_TRACE_N];
@@ -235,7 +236,7 @@ static uint8_t trace_pos, trace_left = 0xFF;
 
 void dsp_trace(uint8_t core, uint8_t kind, uint8_t reg, uint8_t info)
 {
-	if (trace_left == 0 && kind != 10)
+	if (trace_left == 0 && kind < 10)
 		return;
 	trace[trace_pos].ms = BOOT_RAW_TO_MS(boot_clock_raw());
 	trace[trace_pos].core = core;

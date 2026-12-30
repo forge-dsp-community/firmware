@@ -43,6 +43,7 @@ Stufen wie `dbglvl_*` des Originals: 1 fatal, 2 error, 3 warn, 4 info, 5 debug, 
 | 1 System | 2 DSP-Neustart durch den Wächter (#94) | error | 0xF1 | der wievielte seit dem Einschalten (bis 2.12.0 immer 1) |
 | 1 System | 2 Wächter gibt auf, kein Neustart (#96) | error | 0xF2 | Neustarts seit dem Einschalten |
 | 1 System | 3 Hardware weicht ab, Ausgänge stumm | error | `hardware_dsp` | `hardware_other` |
+| 1 System | 4 Einstellungen des CT7302 an 0x20 waren überschrieben, Baustein neu gestartet (#134) | error | 1 = wieder richtig, 0 = misslang | Register 0x8E davor (15 = eingerastet) |
 | 2 Fehlerzähler | Fehlertyp (wie `system.errors`) | error, ab Typ 128 warn | Zählerstand danach | 0 |
 | 3 DSP | 1 EEPROM neu geschrieben | info (error bei falscher Prüfsumme) | Kern | Prüfung (1 ok, 2 falsch) · Anzahl Schreibvorgänge × 256 |
 | 3 DSP | 2 Kern-Status nach dem Laden | debug (error bei Fehlerzustand) | Kern | Status-Byte 1 · 256 (antwortet) |

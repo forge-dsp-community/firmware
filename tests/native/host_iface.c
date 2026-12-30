@@ -448,6 +448,11 @@ static void store_cmd(const char *l)
 		events_overflow_mainloop();
 	} else if (!strcmp(l, "#events_spdif")) {
 		events_spdif_mainloop();
+#if BAS_MODUL_CT7302 > 0
+	} else if (!strcmp(l, "#spdif_watch")) {      /* #134: once a second in the main loop */
+		events_spdif_watch();
+		printf("@mute:%02X\n", api_get_out_mute_prio(api_mute_out_prio_change));
+#endif
 	} else if (!strncmp(l, "#event?", 7)) {      /* #event?N: value and change counter */
 		int n = atoi(l + 7);
 		printf("@event%d:%u,%u\n", n, events_field_value[n], events_is_changed[n]);

@@ -32,4 +32,5 @@ extern uint16_t events_adc_McuMaxTempOOR, events_adc_McuMaxTemp85C, events_adc_M
 extern double events_adc_temp_correction;  /* kelvin per count */
 void events_spdif_init(void);
 void events_spdif_mainloop(void);
+void events_spdif_watch(void);     /* PORT (#134): settings of CT7302 0x20 overwritten? (not on the V30-96LN) */
 #endif
