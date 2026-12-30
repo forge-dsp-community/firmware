@@ -16,6 +16,7 @@
 #include "registers.h"
 #include "tas3108.h"
 #include "log.h"
+#include "expander.h"
 #include "dsp_pool.h"
 #include "boottime.h"
 
@@ -83,6 +84,7 @@ void dsp_calc_reg(void) { dsp_reg = flow_bq_reg(dsp_bq_virt_nr); }
  * program set is kept at the start; after a failed transfer or read-back (dsp_clock_mainloop), and before the
  * watch restarts the device, the register is compared and written back. */
 #define REG_CLOCK 0x00
+#define ADC_RESET_MS 10  /* until the clocks of core 1 are steady */
 static uint8_t clock_ref[BAS_MODUL_TAS3108_CORES + 1][4], clock_known, clock_suspect;
 
 static void clock_note(uint8_t core, uint8_t repaired, const uint8_t was[4]);
@@ -130,20 +132,24 @@ uint8_t dsp_clock_check(uint8_t core)
 	/* written only on two equal answers that differ: a disturbed read must not cause a write */
 	if (!clock_read(c, a) || !memcmp(a, clock_ref[core], 4) || !clock_read(c, b) || memcmp(a, b, 4))
 		return 0;
-	for (uint8_t i = 0; i < 3; i++) {
+	if (core == 1)
+		expander_adc_reset(1);  /* core 1 supplies the clocks of the A/D converters */
+	uint8_t ok = 0;
+	for (uint8_t i = 0; i < 3 && !ok; i++) {
 		memcpy(&buffer_bytes[1], clock_ref[core], 4);
 		i2c_device_addr = c->adr;
 		i2c_reg = REG_CLOCK;
 		i2c_size = 4;
 		i2c_wbuffer(c->bus);
 		delay_ms(DSP_WRITEDELAY);
-		if (clock_read(c, b) && !memcmp(b, clock_ref[core], 4)) {
-			clock_note(core, 1, a);
-			return 1;
-		}
+		ok = clock_read(c, b) && !memcmp(b, clock_ref[core], 4);
 	}
-	clock_note(core, 0, a);
-	return 0;
+	if (core == 1) {
+		delay_ms(ADC_RESET_MS);
+		expander_adc_reset(0);
+	}
+	clock_note(core, ok, a);
+	return ok;
 }
 
 void dsp_clock_mainloop(void)

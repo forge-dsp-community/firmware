@@ -2061,6 +2061,15 @@ class ClicklessTest(LinesMixin, unittest.TestCase):
             out = self.lines(self.F, self.PRE + [set_, "#dsp_core=1"] + prev + good + ["1|get.1 system.dsp.trace"])
             self.assertIn(",1,10,6,1]", [l for l in out if "dsp.trace=" in l][0])
             self.assertEqual([l[7:] for l in out if l.startswith("@block:")], ["01430000", "01430000"], prev)
+        # the A/D converters are in reset while core 1 gets its clocks back; the DAC reset (bit 7) stays as it is
+        adc = ["#i2cdev=1,4E", "#expander_init", "#pca9554=C0,40"]
+        out = self.lines(self.F, self.PRE + adc + [set_, "#dsp_core=1"] + good[:-2] + ["#i2clog=1", "#dspclock", "#regs=1,4E,2"])
+        wr = [l.split(": ", 1)[1] for l in out if l.startswith("@i2c1: S 4E 01 ") and " Sr " not in l or "S 68 00 01 43" in l]
+        self.assertEqual(len(wr), 3, wr)
+        up = int(wr[2].split()[3], 16)
+        self.assertEqual(up & 0xC0, 0x40)
+        self.assertEqual(int(wr[0].split()[3], 16), up & ~0x40)
+        self.assertTrue(wr[1].startswith("S 68 00 01 43 00 00"), wr)
         out = self.lines(self.F, self.PRE + [set_, "#dspclock", r])              # no failed transfer: left alone
         self.assertEqual([l[7:] for l in out if l.startswith("@block:")], ["01430000"])
 

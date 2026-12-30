@@ -145,6 +145,53 @@ void pca9555_4F_set_output(void)
 void pca9555_4F_set_output(void) {}
 #endif
 
+/* PORT (#120): reset of the A/D converters (PCM4202). They take their clocks from DSP core 1 and need a
+ * reset once these run (as at the start, where it is released after core 1); without it they come back
+ * with a wrong phase now and then: steady noise. The register also holds the reset of the DAC, so it is
+ * written only from a good read, and read back. on = 1: in reset; on = 0: as before. */
+#if BAS_MODUL_PCA9554 == 1 && BAS_MODUL_PCA9554_4F == 1
+#define ADC_RST_ADR pca9554_xF_adr
+#define ADC_RST_REG pca9554_reg_output_port
+#define ADC_RST_BIT 0x40
+#define ADC_RST_RDY BAS_PCA9554_4F_RDY
+#elif BAS_MODUL_PCA9555 == 1 && BAS_MODUL_PCA9555_4F == 1
+#define ADC_RST_ADR pca9555_xF_adr
+#define ADC_RST_REG pca9555_reg_output_port0
+#define ADC_RST_BIT 0x80
+#define ADC_RST_RDY BAS_PCA9555_4F_RDY
+#endif
+
+void expander_adc_reset(uint8_t on)
+{
+#ifdef ADC_RST_BIT
+	static uint8_t held;  /* register value with the converters running, 0 = not in reset */
+	if (!(hardware_other & (1u << ADC_RST_RDY)) || (!on && !held))
+		return;
+	uint8_t v;
+	i2c_device_addr = ADC_RST_ADR;
+	i2c_reg = ADC_RST_REG;
+	if (on) {
+		i2c_rbyte(1);
+		if (i2c_err || !(buffer_byte & ADC_RST_BIT))
+			return;
+		held = buffer_byte;
+	}
+	v = on ? (uint8_t)(held & ~ADC_RST_BIT) : held;
+	for (uint8_t i = 0; i < 5; i++) {
+		buffer_byte = v;
+		i2c_wbyte(1);
+		i2c_rbyte(1);
+		if (!i2c_err && buffer_byte == v)
+			break;
+		delay_ms(2);
+	}
+	if (!on)
+		held = 0;
+#else
+	(void)on;
+#endif
+}
+
 static void expander_init_body(void)
 {
 	/* order of libs/expander/init.bas: pca9554 (41, 4F), then pca9555 (4F) */
