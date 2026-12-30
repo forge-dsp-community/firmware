@@ -184,6 +184,12 @@ void i2c_rbuffer(uint8_t bus)
 {
 	if (!OPEN(bus))
 		return;
+#ifdef __AVR__
+	if (i2c_device_addr == 0x68 || i2c_device_addr == 0x6A) {  /* PORT (#120): a TAS3108 */
+		twi_tas_read(bus);
+		return;
+	}
+#endif
 	twi_start(bus);
 	twi_wbyte(bus, i2c_device_addr);
 	twi_wbyte(bus, i2c_reg);
