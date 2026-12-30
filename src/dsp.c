@@ -7,6 +7,7 @@
  */
 #include <string.h>
 #include "bas_data.h"
+#include "biquad.h"
 #include "cmd.h"
 #include "dsp.h"
 #include "flavour.h"
@@ -223,6 +224,7 @@ static uint8_t verified_write(const struct core *c, uint8_t size)
 	dsp_core_done(core, 0);
 	return ok;
 }
+static void bq_forget_core(uint8_t core);
 static uint8_t verified_write_(const struct core *c, uint8_t size)
 {
 	uint8_t copy[BAS_DSP_REG_SIZE_BIQUAD + 1];
@@ -244,6 +246,7 @@ static uint8_t verified_write_(const struct core *c, uint8_t size)
 			dsp_trace((uint8_t)(c - cores), 1, dsp_reg, (uint8_t)(attempt + 1));
 			return 1;
 		}
+		bq_forget_core((uint8_t)(c - cores));  /* #99: a disturbed transfer may have hit another place */
 		i2c_reset(c->bus);
 		memcpy(buffer_bytes, copy, (size_t)size + 1);  /* iface_verify_copy2buffer */
 #else
@@ -280,37 +283,63 @@ void dsp_set_reg(uint8_t size)
  * A place that already holds the coefficients is not written again: a preset change rewrites all
  * places, most of them the same (empty in both presets), and each write costs dsp_writedelay
  * (16 ms) plus the read back. Starts empty (RAM after every reset); every DSP restart is a reset
- * of the MCU. Indexed by the virtual biquad number (dsp_bq_virt_nr), which all callers set. */
+ * of the MCU. Indexed by the virtual biquad number (dsp_bq_virt_nr), which all callers set.
+ * PORT (#99): different coefficients can have the same CRC-16, and there is no RAM for a longer one. So
+ * the CRC alone never skips a write: the pass-through (most places) has a value of its own, and
+ * for all others with the same CRC the place is read and compared, a third of the time of a write. */
 #define BQ_PLACES (BAS_FLOW_MAX_DSP_BIQUADS + DSP_BQ_EXTRA_MAX + 1)  /* the pools' spares included */
 static uint16_t bq_held[BQ_PLACES];
 uint16_t dsp_bq_skipped, dsp_bq_written, dsp_bq_read_same;  /* since the start (diagnostics, tests) */
 void dsp_bq_forget(void) { memset(bq_held, 0, sizeof bq_held); }
+
+static void bq_forget_core(uint8_t core)
+{
+	for (uint16_t n = 1; n < BQ_PLACES; n++)
+		if (bq_held[n] && flow_bq_core(n) == core)
+			bq_held[n] = 0;
+}
+
+#define HELD_DEFAULT 1  /* exactly dsp_bq_default */
+static uint16_t held_value(const uint32_t raw[6])  /* of raw, already in buffer_bytes; never 0 */
+{
+	if (!(raw[1] | raw[2] | raw[3] | raw[4]) && raw[5] == 0x00800000UL)
+		return HELD_DEFAULT;
+	uint16_t crc = (uint16_t)(bas_crc16(&buffer_bytes[1], BAS_DSP_REG_SIZE_BIQUAD) | 1u);
+	return crc == HELD_DEFAULT ? 3 : crc;
+}
 
 void dsp_set_biquad(const uint32_t raw[6])
 {
 	const struct core *c = cur();
 	if (!c)
 		return;
+	if (!dsp_bq_raw_ok(raw)) {  /* PORT (#97): the last guard for every caller; the DSP keeps what it has */
+		dsp_trace(dsp_core, 9, 0xF2, 0);
+		return;
+	}
 	for (uint8_t i = 1; i <= 5; i++)
 		put32((uint8_t)((i - 1) * 4 + 1), raw[i]);  /* buffer_dwords(i) */
-	uint16_t crc = (uint16_t)(bas_crc16(&buffer_bytes[1], BAS_DSP_REG_SIZE_BIQUAD) | 1u);  /* never 0 */
+	uint16_t crc = held_value(raw);
 	uint16_t n = dsp_bq_virt_nr;
-	if (n < BQ_PLACES && bq_held[n] == crc) {
+	if (n < BQ_PLACES && bq_held[n] == crc && crc == HELD_DEFAULT) {
 		dsp_bq_skipped++;
 		return;
 	}
-	if (n < BQ_PLACES && bq_held[n] == 0) {
+	if (n < BQ_PLACES && (bq_held[n] == 0 || bq_held[n] == crc)) {
 		/* PORT (#67): not known yet (after the start): read the place first, at FORGE_I2C_CHECK_KHZ.
 		 * Reading is a third of a verified write; most places of the first preset hold already
-		 * what the program put there. A wrong read only means the place is written. */
+		 * what the program put there. A wrong read only means the place is written.
+		 * PORT (#99): also when the CRC is the same. Kept apart from PEEKs like a write (#94). */
 		uint8_t want[BAS_DSP_REG_SIZE_BIQUAD + 1];
 		memcpy(want, buffer_bytes, sizeof want);
+		dsp_core_access(dsp_core, 0);
 		i2c_speed(c->bus, I2C_CHECK);
 		i2c_device_addr = c->adr;
 		i2c_reg = dsp_reg;
 		i2c_size = BAS_DSP_REG_SIZE_BIQUAD;
 		i2c_rbuffer(c->bus);
 		i2c_speed(c->bus, 0);
+		dsp_core_done(dsp_core, 0);
 		uint8_t same = i2c_err == 0 && memcmp(&buffer_bytes[1], &want[1], BAS_DSP_REG_SIZE_BIQUAD) == 0;
 		memcpy(buffer_bytes, want, sizeof want);
 		if (same) {

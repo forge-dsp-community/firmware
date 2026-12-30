@@ -46,13 +46,15 @@ void cmd_set_preset(void)
 		 * preset. Keep that one in its EEPROM place meanwhile: RAM can be ahead of it (a change
 		 * not stored yet, an input chosen by modc_mux_i), and the stack has no room for a copy */
 		uint8_t other = preset < BAS_MODUL_MAX_PRESET && preset != (uint8_t)v;
-		if (other)
+		if (other && !store_values_bad)  /* #97: a discarded frame never goes over the stored one */
 			store_save_values_all();
 		store_preset = (uint8_t)v;
 		store_erase_preset();
 		store_preset = preset;
 		if (other)
 			store_load_values_checked();
+		else
+			store_values_valid();
 		break;
 	case 0x6C6F:  /* loaded */
 		cmd_answer_ok();
