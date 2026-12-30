@@ -5,6 +5,7 @@
 #include "boottime.h"
 #include "api.h"
 #include "cmd.h"
+#include "eram.h"
 #include "flavour_data.h"
 #include "i2c.h"
 #include "registers.h"
@@ -148,6 +149,7 @@ void store_save_values_all(void)
 	storage_non_biquadvalues[BAS_STORAGE_CHKSUM_BASE + 1] = crc >> 8;
 #endif
 	const uint16_t a0 = BAS_LOOKUP_W(data_store_addr_values, store_preset);
+	cfg_changed();  /* PORT (#63) */
 	/* PORT (#66): read back and write again on a difference (twice at most) */
 	for (uint8_t attempt = 0; attempt < 3; attempt++) {
 		save_frame(a0);

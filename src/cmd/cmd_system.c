@@ -295,6 +295,7 @@ static void mem_pass(uint8_t v)
 /* bytes the memory test must not lose (PORT #81): identity, supply and VCC calibration,
  * production number, fine tune of the main clock */
 static const uint16_t mem_keep_addr[] = {0x0F00, 0x0F01, 0x0F04, 0x0F05, 0x0F06, 0x0F07, 0x0F08, 0x0F09, 0x0F0A, 0x0F0B, 0x0F0F, 0x0F10,
+	CFG_VERSION_ADDR, CFG_VERSION_ADDR + 1, CFG_VERSION_ADDR + 2, CFG_VERSION_ADDR + 3,
 	IDENTITY_SERIAL_ADDR, IDENTITY_SERIAL_ADDR + 1, IDENTITY_SERIAL_ADDR + 2, IDENTITY_SERIAL_ADDR + 3,
 	IDENTITY_SERIAL_ADDR + 4, IDENTITY_SERIAL_ADDR + 5, IDENTITY_SERIAL_ADDR + 6, IDENTITY_SERIAL_ADDR + 7,
 	IDENTITY_SERIAL_ADDR + 8, IDENTITY_SERIAL_ADDR + 9, IDENTITY_SERIAL_ADDR + 10, IDENTITY_SERIAL_ADDR + 11,
@@ -313,6 +314,7 @@ static void cmd_set_system_hardware(void)
 		return;
 	}
 	uint8_t keep[MEM_KEEP];
+	cfg_changed();  /* #63: the test writes past eram_wb */
 	for (uint8_t i = 0; i < MEM_KEEP; i++)
 		keep[i] = eram_rb(mem_keep_addr[i]);
 	factory_print_calibration();
@@ -339,6 +341,26 @@ static void cmd_set_system_cfg(void)
 	}
 	api_autounmute_counter = cmd_reg_var_integers[1] == 0 ? BAS_API_AUTOUNMUTE_SET : BAS_API_AUTOUNMUTE_ON;
 	cmd_answer_ok();
+}
+
+/* PORT extension (#63): get system.cfg.version = [number of the stored settings, loaded preset]. Both
+ * the same as at the last read: nothing stored has changed since. 0 = do not cache (the values of the
+ * preset are damaged and not the stored ones, #97) */
+static void cmd_get_system_cfg(void)
+{
+	if (req_w(cmd_req_word_three) != 0x7665 || req_w(cmd_req_word_four) != 0x0000) {
+		cmd_error_unknown();
+		return;
+	}
+	store_flush();  /* a change that waits for its quiet time belongs to this number */
+	uint32_t v = cfg_version();
+	cmd_answer_header();
+	out_chr('[');
+	out_u32(store_values_bad ? 0 : v);
+	out_chr(',');
+	out_u16(store_preset);
+	out_chr(']');
+	out_crlf();
 }
 
 /* PORT extension (#40): system.startup.N="<command>" stores a start command (N 1..8, up to
@@ -1425,6 +1447,7 @@ static void cmd_get_system_hardware(void)
 static void cmd_get_system_help(void);
 #define SYS_GET(X) \
 	X("biquads", cmd_get_system_biquads) /* PORT extension (#47) */ \
+	X("cfg|.version", cmd_get_system_cfg) /* PORT extension (#63) */ \
 	X("channel|.in.N|.in.*|.name.N|.name.*", cmd_get_system_channel) \
 	X("cycles", cmd_get_system_cycles) \
 	X("debug|.mode|.out", cmd_get_system_debug) \

@@ -82,8 +82,14 @@ static uint8_t read_eeprom(uint32_t a, uint8_t n)
 static uint8_t (*write_part)(uint32_t a, uint8_t n);
 static uint8_t write_eeprom(uint32_t a, uint8_t n)
 {
-	for (uint8_t i = 0; i < n; i++)
-		eram_wb((uint16_t)(a + i), buf[i]);   /* only bytes that differ */
+	for (uint8_t i = 0; i < n; i++) {
+		uint16_t e = (uint16_t)(a + i);
+		uint8_t old = eram_hw_read(e);
+		if (e >= CFG_VERSION_ADDR && e < CFG_VERSION_ADDR + CFG_VERSION_LEN)
+			buf[i] = old;   /* #63: goes on, the number of the backup may be known with other settings */
+		if (old != buf[i])   /* cell by cell as read_eeprom, without the shift of eram_at() (PCB 3.0) */
+			eram_hw_write(e, buf[i]);
+	}
 	return 1;
 }
 static uint8_t write_i2c(uint32_t a, uint8_t n)
@@ -300,6 +306,7 @@ void sd_restore_set(void)
 		return;
 	}
 	store_flush();  /* PORT (gui #55): before, so that the restart does not write over the restored preset */
+	cfg_changed();  /* #63 */
 	uint8_t e = restore(name, size);
 	if (e == 2) {
 		cmd_error_cmd_oor();

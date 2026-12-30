@@ -2872,6 +2872,14 @@ class SdPresetTest(unittest.TestCase):
             '1|set.1 system.channel.name.1="CHANGED"', "1|set.1 system.sd.restore.eeprom=3"], at24=at24)
         self.assertEqual(ans_of(out)[-1], "*.1 system.sd.restore.eeprom ok")
         self.assertNotIn(b"CHANGED", ee)                                      # the MCU EEPROM as before
+        # #63: the number of the settings goes on, it does not come back with the backup
+        for part in ("eeprom", "preset"):
+            out, ee, _ = self.run_sd(f, [], [
+                "#sd_card=1", "#sd_init", "1|get.1 system.cfg.version", f"1|set.1 system.sd.backup.{part}=3",
+                '1|set.1 system.channel.name.1="CHANGED"', "1|get.1 system.cfg.version",
+                f"1|set.1 system.sd.restore.{part}=3"], at24=at24)
+            self.assertEqual(ans_of(out)[-1], f"*.1 system.sd.restore.{part} ok")
+            self.assertEqual(ee[0x0F18:0x0F1C], b"\3\0\0\0", part)
 
     def test_file_transfer(self):
         """#59: files to and from the card over the command line, in blocks with CRC-16/XMODEM"""
@@ -3052,6 +3060,47 @@ class StartupTest(LinesMixin, unittest.TestCase):
         self.assertIn("system.timing=[" + ",".join(["0"] * 20) + "]", out[0])
         self.assertIn("system.timing ok", out[1])
         self.assertIn("out of range", out[2])
+
+    def cfg_version(self, lines, eeprom=None, f="V40-96ELN"):
+        """-> list of [number, preset] and the EEPROM afterwards"""
+        p, ee = run(f, lines, eeprom=eeprom, want_eeprom=True)
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        return [[int(x) for x in m] for m in re.findall(r"system\.cfg\.version=\[(\d+),(\d+)\]", p.stdout)], ee
+
+    def test_cfg_version(self):
+        """#63: the number moves on when something stored has changed since it was read, and only then"""
+        get = "1|get.1 system.cfg.version"
+        pre = ["#store_init", "1|set.1 preset.erase=0", "1|set.1 preset.erase=1", "#preset_load=0"]
+        num = lambda ee: int.from_bytes(ee[0x0F18:0x0F1C], "little")
+        v, ee = self.cfg_version(pre)
+        self.assertEqual(num(ee), 0xFFFFFFFF)                        # never read: no writes for it
+        v, ee = self.cfg_version(pre + [get, get])
+        self.assertEqual(v, [[1, 0], [1, 0]])
+        for change in ("1|set.1 gain.out.1=111", "1|set.1 biquad.1.2.calc=[1,1000,60,1414,0,128]",
+                       '1|set.1 system.channel.name.1="NEW"', "1|set.1 preset.erase=1", "1|set.1 modc.9=[1,108,10DF280F,70,0,0,0,00000000]",
+                       "1|set.1 system.dsp.limiter.3=-60", "1|set.1 system.supply.low=11000"):
+            v, _ = self.cfg_version(pre + [get, change, get, get])
+            self.assertEqual([x[0] for x in v], [1, 2, 2], change)
+        # what is no setting: errors, start, restart by the DSP watch, a query
+        v, _ = self.cfg_version(pre + [get, "1|set.1 system.errors=0", "1|get.1 gain.out.1", "#store_loop=20", get])
+        self.assertEqual([x[0] for x in v], [1, 1])
+        # another preset is no change, it is in the answer
+        v, _ = self.cfg_version(pre + [get, "#preset_load=1", get, "#preset_load=0", get])
+        self.assertEqual(v, [[1, 0], [1, 1], [1, 0]])
+        # many changes: one write, before the change itself
+        v, ee = self.cfg_version(pre + [get] + [f"1|set.1 biquad.1.2.calc=[1,{n},60,1414,0,128]" for n in range(500, 520)])
+        self.assertEqual(num(ee), 2)
+        # over a restart; the first change after it counts again (somebody may have read before)
+        v, ee = self.cfg_version([get, '1|set.1 system.channel.name.1="A"'], eeprom=ee)
+        self.assertEqual((v[0][0], num(ee)), (2, 3))
+        _, ee = self.cfg_version(['1|set.1 system.channel.name.1="B"'], eeprom=ee)
+        self.assertEqual(num(ee), 4)
+        # carry over a byte; the memory test keeps it
+        ee = bytearray(ee); ee[0x0F18:0x0F1C] = (0x1FFFF).to_bytes(4, "little")
+        v, ee = self.cfg_version([get, '1|set.1 system.channel.name.1="C"', get, "1|set.1 system.hardware.memory.eram=1"], eeprom=bytes(ee))
+        self.assertEqual([x[0] for x in v] + [num(ee)], [0x1FFFF, 0x20000, 0x20001])
+        out = self.lines("V40-96ELN", ["1|get.1 system.cfg", "1|get.1 system.cfg.change"])
+        self.assertTrue(all("unknown" in l for l in out), out)
 
     def test_uptime(self):
         out = [l for l in self.lines("V40-96ELN", ["#ms=1500", "1|get.1 system.uptime", "#ms=60000", "#ms=5000",
@@ -4402,6 +4451,8 @@ class DamagedPresetTest(unittest.TestCase):
         self.assertEqual(self.muted(out), [[True] * 8] * 2)          # and muted, also later
         self.assertIn("[66,1]", out)
         self.assertEqual(ee[vol], 255)                               # nothing stored by itself
+        out, _, _ = self.go(["1|get.1 system.cfg.version"] + bad + ["1|get.1 system.cfg.version"])
+        self.assertEqual(re.findall(r"cfg\.version=\[(\d+),0\]", out), ["1", "0"])   # #63: not to be cached
         # a change is stored with the defaults and ends the mute
         out, _, ee = self.go(bad + ["1|set.1 gain.out.2=190", self.MUTE, "#store_loop=20", self.MUTE], at24=True)
         self.assertEqual(self.muted(out), [[True] * 8, [False] * 8])
