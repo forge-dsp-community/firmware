@@ -8,7 +8,9 @@
  * Boost: above start_kmh, vol_slope (0.1 dB per 10 km/h) up to vol_max, the same for the bass;
  * it follows the target at `ramp` (0.1 dB/s). The volume is applied in 0.5-dB steps (the gain
  * scale) with 0.1 dB hysteresis around the step boundary, so a steady speed near a boundary
- * does not toggle. Applied only to outputs with a volume above 0 (0 = off stays off), and to the
+ * does not toggle. Fixed limits (#99): 12 dB of boost, 3 dB/s, a speed change up to 4 km/h does
+ * not move the boost, bouncing edges are not counted. Applied only to outputs with a volume above 0
+ * (0 = off stays off), and to the
  * level of the sums A/B (api_set_sum_vol) when chosen.
  * License: CC BY-NC-SA 4.0 (derived from the Forge DSP firmware).
  */
@@ -26,11 +28,26 @@ static uint16_t kmh;
 static uint16_t bins[GALA_RATE_HZ];
 static uint8_t bin_i;
 static volatile uint16_t pulses;     /* pin interrupt */
+static uint32_t edge_last;           /* time of the last counted edge, 2 us */
+static uint16_t edge_lock;           /* closer edges are bounce, 2 us */
+static uint16_t boost_kmh;           /* speed the boost is computed from (with hysteresis) */
 static int16_t vol_h, bass_h;        /* boost now, 0.01 dB */
 static uint8_t vol_steps;            /* applied volume boost, 0.5 dB steps */
 static uint8_t applied_mask;
 static uint8_t applied_sums;         /* sums A/B (bit 0/1) */
 static int16_t bass_sent;
+
+/* #99: no debounce in hardware. An edge sooner than half a pulse period at GALA_KMH_MAX after the
+ * last counted one cannot be a speed pulse. */
+void gala_edge(uint32_t now)
+{
+	if (now - edge_last < edge_lock)
+		return;
+	edge_last = now;
+	pulses++;
+}
+
+uint16_t gala_pulses(void) { return pulses; }
 
 #ifdef __AVR__
 #include <avr/interrupt.h>
@@ -39,8 +56,21 @@ static int16_t bass_sent;
 static PORT_t *irq_port;
 static uint8_t irq_bp, irq_ctrl;    /* pin, its PINnCTRL before */
 
-ISR(PORTA_INT0_vect) { pulses++; }
-ISR(PORTF_INT0_vect) { pulses++; }
+extern volatile uint16_t timer_tce0_counter;  /* tick.c: TCE0 overflows, 977 counts of 2 us each */
+
+static uint32_t now_2us(void)  /* from the pin interrupt (low level, TCE0 cannot interrupt it) */
+{
+	uint16_t n = TCE0.CNT;
+	uint16_t c = timer_tce0_counter;
+	if (TCE0.INTFLAGS & TC0_OVFIF_bm) {  /* overflow not counted yet */
+		n = TCE0.CNT;
+		c++;
+	}
+	return (uint32_t)c * 977u + n;
+}
+
+ISR(PORTA_INT0_vect) { gala_edge(now_2us()); }
+ISR(PORTF_INT0_vect) { gala_edge(now_2us()); }
 
 static void pin_irq(uint8_t src)
 {
@@ -118,11 +148,21 @@ void gala_config(uint8_t block, const struct gala_cfg *c)
 	uint8_t mask_changed = !owner || cfg.out_mask != c->out_mask || cfg.sum_mask != c->sum_mask;
 	owner = block;
 	cfg = *c;
+	/* #99: fixed limits, whatever the block says */
+	if (cfg.vol_max > GALA_BOOST_MAX)
+		cfg.vol_max = GALA_BOOST_MAX;
+	if (cfg.bass_max > GALA_BOOST_MAX)
+		cfg.bass_max = GALA_BOOST_MAX;
+	if (cfg.ramp > GALA_RAMP_MAX)
+		cfg.ramp = GALA_RAMP_MAX;
+	uint32_t lock = cfg.pulses_km ? 3000000UL / cfg.pulses_km : 0;  /* 6 s / pulses_km */
+	edge_lock = (uint16_t)(lock > UINT16_MAX ? UINT16_MAX : lock);
 	if (src_changed) {
 		pin_irq(cfg.source);
 		take_pulses();
 		for (uint8_t i = 0; i < GALA_RATE_HZ; i++)
 			bins[i] = 0;
+		boost_kmh = 0;
 	}
 	if (mask_changed)
 		apply_volume();
@@ -139,9 +179,9 @@ uint8_t gala_set_kmh(uint16_t v)
 
 static int16_t target(uint8_t slope, uint8_t max_steps)
 {
-	if (kmh <= cfg.start_kmh)
+	if (boost_kmh <= cfg.start_kmh)
 		return 0;
-	int32_t t = (int32_t)(kmh - cfg.start_kmh) * slope;  /* 0.1 dB per 10 km/h = 0.01 dB per km/h */
+	int32_t t = (int32_t)(boost_kmh - cfg.start_kmh) * slope;  /* 0.1 dB per 10 km/h = 0.01 dB per km/h */
 	int32_t lim = (int32_t)max_steps * 50;
 	return (int16_t)(t > lim ? lim : t);
 }
@@ -168,19 +208,38 @@ void gala_mainloop(void)
 	} else {
 		bins[bin_i] = take_pulses();
 		bin_i = (uint8_t)((bin_i + 1) % GALA_RATE_HZ);
+		/* #99: a burst of interference in one bin counts like the next highest bin */
 		uint32_t n = 0;
-		for (uint8_t i = 0; i < GALA_RATE_HZ; i++)
-			n += bins[i];
+		uint16_t first = 0, second = 0;
+		for (uint8_t i = 0; i < GALA_RATE_HZ; i++) {
+			uint16_t b = bins[i];
+			n += b;
+			if (b > first) {
+				second = first;
+				first = b;
+			} else if (b > second) {
+				second = b;
+			}
+		}
+		if (first - second > 2)
+			n -= (uint16_t)(first - second - 2);
 		uint32_t v = cfg.pulses_km ? n * 3600UL / cfg.pulses_km : 0;
 		kmh = (uint16_t)(v > GALA_KMH_MAX ? GALA_KMH_MAX : v);
 	}
 	event_set_value((uint8_t)(BAS_EVENTS_FIELD_MODC_VALUE + owner), (uint8_t)(kmh > 255 ? 255 : kmh));
-	/* boost */
+	/* boost: a jittering speed signal does not move it */
+	if (!kmh || kmh > boost_kmh + GALA_KMH_HYST || kmh + GALA_KMH_HYST < boost_kmh)
+		boost_kmh = kmh;
 	int16_t step = (int16_t)((cfg.ramp * 10 + GALA_RATE_HZ / 2) / GALA_RATE_HZ);
 	if (step < 1)
 		step = 1;
 	vol_h = follow(vol_h, target(cfg.vol_slope, cfg.vol_max), step);
 	bass_h = follow(bass_h, cfg.bass_slope ? target(cfg.bass_slope, cfg.bass_max) : 0, step);
+	/* a lowered limit acts at once, not only at the ramp rate */
+	if (vol_h > cfg.vol_max * 50)
+		vol_h = (int16_t)(cfg.vol_max * 50);
+	if (bass_h > cfg.bass_max * 50)
+		bass_h = (int16_t)(cfg.bass_max * 50);
 	int16_t edge = (int16_t)(vol_steps * 50);
 	if (vol_h > edge + 35 || vol_h < edge - 35) {  /* half a step plus 0.1 dB away */
 		uint8_t s = (uint8_t)((vol_h + 25) / 50);

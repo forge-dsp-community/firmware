@@ -746,8 +746,8 @@ class Tas3108Test(unittest.TestCase):
                                                 "1|get.1 system.hardware.dsp.3"])
         self.assertIn("system.hardware.dsp.2=[0]", out)   # nothing kept yet
         # empty EEPROMs: every core rewritten once and read back correctly; core 3 state byte 1 = 0xFF
-        core3 = "[1,1,1,0,0,0,255,0,0,0,0,0]"
-        rec = f"[1,[1,1,1,0,0,0,0,0,0,0,0,0],[1,1,1,0,0,0,0,0,0,0,0,0],{core3},[0,0,0,0,0],[0,0,0,0,0]]"
+        core3 = "[1,1,1,0,0,0,255,0,0,0,0,0,0]"
+        rec = f"[1,[1,1,1,0,0,0,0,0,0,0,0,0,0],[1,1,1,0,0,0,0,0,0,0,0,0,0],{core3},[0,0,0,0,0],[0,0,0,0,0]]"
         self.assertIn("system.hardware.dsp.1=" + rec, out)
         self.assertIn("system.hardware.dsp.2=" + rec, out)
         self.assertIn("system.hardware.dsp.3 command out of range", out)
@@ -2093,6 +2093,43 @@ class EventTest(LinesMixin, unittest.TestCase):
 
 
 @unittest.skipUnless(all(available(f) for f in FLAVOURS), "native harness not built")
+class DspWatchTest(unittest.TestCase):
+    """#94, #96: watch of DSP core 1. Counter of its restarts in the EEPROM (0x0F17)"""
+    F = "V40-96ELN"
+    DSP = ["#i2cdsp=1,68", "#i2cdsp=2,68", "#i2cdsp=2,6A", "#dsp_detect"]
+
+    def start(self, ee, lines):
+        p, ee = run(self.F, self.DSP + lines, eeprom=ee, want_eeprom=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        # the harness goes on after a reset: only what happened up to the first one counts
+        return p.stdout.count("@soft_reset"), ee
+
+    def test_moving_words_never_restart(self):
+        n, ee = self.start(image(self.F), ["#watch=300,1"])
+        self.assertEqual((n, ee[0x0F17]), (0, 0xFF))
+
+    def test_not_in_the_first_minute(self):
+        n, _ = self.start(image(self.F), ["#watch=20,1", "#watch=38,0"])
+        self.assertEqual(n, 0)
+
+    def test_constant_words_restart_only_once(self):
+        n, ee = self.start(image(self.F), ["#watch=62,0"])
+        self.assertEqual((n, ee[0x0F17]), (1, 1))
+        n, ee = self.start(ee, ["#watch=600,0"])       # the restart did not help: no loop
+        self.assertEqual((n, ee[0x0F17]), (0, 1))
+        n, ee = self.start(ee, ["#watch_power_on", "#watch=62,0"])
+        self.assertEqual((n, ee[0x0F17]), (1, 1))      # after a power-on again
+
+    def test_at_most_three_restarts_per_power_on(self):
+        ee, got = image(self.F), []
+        for _ in range(5):
+            n, ee = self.start(ee, ["#watch=70,1", "#watch=5,0"])
+            got.append(n)
+        self.assertEqual(got, [1, 1, 1, 0, 0])
+        self.assertEqual(ee[0x0F17], 3)
+
+
+@unittest.skipUnless(all(available(f) for f in FLAVOURS), "native harness not built")
 class EramMemoryTest(unittest.TestCase):
     """system.hardware.memory.eram (#100): every cell is written, also on the PCB 3.0 layout."""
 
@@ -2183,6 +2220,42 @@ class ModcTest(LinesMixin, unittest.TestCase):
         self.assertEqual([l for l in out if l.startswith("@mutesys:")], ["@mutesys:255", "@mutesys:0"])
         self.assertNotIn("@shutdown", txt)
         self.assertNotIn("system.shutdown=ok", txt)
+
+    @staticmethod
+    def remote_out(out):  # answers to get event.3.value
+        return [l.split("event.3.value=")[1][:1] for l in out if "<.1 event.3.value=" in l]
+
+    def test_remote_out_after_acc_gap_at_preset_load(self):
+        """#102: ACC away during the first preset load and back before the shutdown: remote out follows"""
+        f = "V40-96ELN"
+        out = self.lines(f, ["#pin=PIN_CPU_POWER_CTRL_IN,0", "#events_init", "#events_poll", "#preset_load=0",
+                             "#modc_init", "1|get.1 event.3.value", "#modc", "#modc", "1|get.1 event.3.value",
+                             "#mutesys", "#pin=PIN_CPU_POWER_CTRL_IN,1", "#events_poll", "#modc", "#mutesys",
+                             "1|get.1 event.3.value", "#modc", "#modc"])
+        self.assertEqual(self.remote_out(out), ["0", "0", "1"])
+        self.assertEqual([l for l in out if l.startswith("@mutesys:")], ["@mutesys:255", "@mutesys:0"])
+        self.assertNotIn("@shutdown", "\n".join(out))
+
+    def test_remote_out_waits_for_the_first_preset(self):
+        f = "V40-96ELN"
+        out = self.lines(f, ["#pin=PIN_CPU_POWER_CTRL_IN,1", "#store_init", "#events_init", "#events_poll", "#modc",
+                             "1|get.1 event.3.value"])
+        self.assertEqual(self.remote_out(out), ["0"])
+
+    def test_outputs_off_order(self):
+        """#96, #100: muted, then remote out off, then a wait; only a pin write while remote out is off"""
+        f = "V40-96ELN"
+        for load, waits in (([], False), (["#preset_load=0"], True)):
+            p = subprocess.run([os.path.join(NATIVE, f"cmd-{f}")], input="\n".join(
+                self.PRE + load + ["#delays", "#outputs_off", "#delays", "#mutesys"]) + "\n",
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            out = p.stdout.splitlines()
+            d = [i for i, l in enumerate(out) if l.startswith("@delays:")]
+            self.assertIn("@pin:PIN_CPU_POWER_CTRL_OUT=0", out[d[0]:d[1]])
+            ms = int(out[d[1]].split(":")[1])
+            self.assertTrue(ms >= 600 if waits else ms == 0, ms)
+            self.assertIn("@mutesys:255" if waits else "@mutesys:0", out)
 
     def test_logic_toggle_select_compare_calculator_limiter(self):
         f = "V41-96ELN-3"
@@ -3375,17 +3448,59 @@ class GalaTest(LinesMixin, unittest.TestCase):
     def blocks(self, out):
         return [l[7:] for l in out if l.startswith("@block:")]
 
+    def test_cap_and_ramp_limit(self):
+        """#99: whatever the block and the speed say, at most 12 dB, at most 3 dB/s."""
+        cfg = "1|set.1 modc.10=[1,110,030000FF,255,0,0,255,0000FF00]"   # outputs 1+2, everything at 255
+        out = self.lines(self.F, self.PRE + ["1|set.1 gain.out.1=100", cfg, "#modc", "1|set.1 system.kmh=300"]
+                         + ["#gala"] * 8 + ["1|get.1 system.kmh"] + ["#gala"] * 72
+                         + ["1|get.1 system.kmh", self.vol_read(1)])
+        k = self.kmh(out)
+        self.assertLessEqual(k[0][1], 30)                  # after 1 s
+        self.assertEqual(k[1], [300, 120, 0, 0])           # 12 dB, not 127.5
+        self.assertEqual(self.blocks(out), [self.vol(124)])
+
+    def test_bass_cap(self):
+        cfg = "1|set.1 modc.10=[1,110,00000000,10,255,255,255,0000FF00]"
+        out = self.lines(self.F, self.PRE + [cfg, "#modc", "1|set.1 system.kmh=300"] + ["#gala"] * 80
+                         + ["1|get.1 system.kmh"])
+        self.assertEqual(self.kmh(out)[0][2], 120)
+
+    def test_jittering_speed_holds_the_level(self):
+        cfg = "1|set.1 modc.10=[1,110,03001E18,50,0,0,100,0000FF00]"   # 5 dB per 10 km/h
+        seq = []
+        for v in (50, 48, 52, 49, 51, 48, 52):
+            seq += [f"1|set.1 system.kmh={v}"] + ["#gala"] * 4 + ["1|get.1 system.kmh"]
+        out = self.lines(self.F, self.PRE + [cfg, "#modc", "1|set.1 system.kmh=50"] + ["#gala"] * 40 + seq)
+        k = self.kmh(out)
+        self.assertEqual([r[1] for r in k], [k[0][1]] * 7)
+        self.assertEqual([r[0] for r in k], [50, 48, 52, 49, 51, 48, 52])   # the reading is not filtered
+
+    def test_pulse_burst_is_ignored(self):
+        cfg = "1|set.1 modc.10=[1,110,03011E0C,10,0,0,100,100E0000]"
+        out = self.lines(self.F, self.PRE + [cfg, "#modc"] + ["#gala_pulses=10", "#gala"] * 8
+                         + ["1|get.1 system.kmh", "#gala_pulses=200", "#gala", "1|get.1 system.kmh"])
+        k = self.kmh(out)
+        self.assertEqual(k[0][0], 80)
+        self.assertLessEqual(k[1][0], 82)
+
+    def test_pulse_debounce(self):
+        # 4000 pulses/km: 3 ms between pulses at 300 km/h, edges within 1.5 ms (750 x 2 us) are bounce
+        cfg = "1|set.1 modc.10=[1,110,03011E0C,10,0,0,100,A00F0000]"
+        edges = [f"#gala_edge={t}" for k in range(1, 6) for t in (k * 5000, k * 5000 + 20, k * 5000 + 700)]
+        out = self.lines(self.F, self.PRE + [cfg, "#modc"] + edges + ["#gala_edges"])
+        self.assertIn("@edges:5", out)
+
     def test_command_ramp_and_output_volume(self):
         # outputs 1+2, command source, from 30 km/h, limit 6 dB, 1 dB per 10 km/h, 10 dB/s
         cfg = "1|set.1 modc.10=[1,110,03001E0C,10,0,0,100,00000000]"
         out = self.lines(self.F, self.PRE + ["1|set.1 gain.out.1=200", "1|set.1 gain.out.3=200", cfg, "#modc",
                                              "1|get.1 system.kmh", "1|set.1 system.kmh=80", "#gala", "1|get.1 system.kmh"]
-                         + ["#gala"] * 4 + ["1|get.1 system.kmh", self.vol_read(1), self.vol_read(3),
+                         + ["#gala"] * 19 + ["1|get.1 system.kmh", self.vol_read(1), self.vol_read(3),
                                              "1|get.1 gain.out.1", "1|set.1 system.kmh=301", "1|set.1 system.kmh=200"]
-                         + ["#gala"] * 4 + ["1|get.1 system.kmh"])
+                         + ["#gala"] * 8 + ["1|get.1 system.kmh"])
         k = self.kmh(out)
         self.assertEqual(k[0], [0, 0, 0, 0])            # block on, no speed yet
-        self.assertEqual(k[1], [80, 15, 0, 0])          # 1.25 dB after one pass (10 dB/s), applied as 1.5 dB
+        self.assertEqual(k[1], [80, 5, 0, 0])           # 10 dB/s configured, limited to 3 dB/s
         self.assertEqual(k[2], [80, 50, 0, 0])          # 50 km/h over the start: 5 dB
         self.assertEqual(self.blocks(out), [self.vol(210), self.vol(200)])  # output 1 +10 steps, 3 untouched
         self.assertIn("@0: <.1 gain.out.1=200\\r\\n", out)  # the stored value stays
@@ -3850,7 +3965,7 @@ class SumLevelTest(LinesMixin, unittest.TestCase):
     def test_gala_on_sum_a(self):
         cfg = "1|set.1 modc.10=[1,110,00001E0C,10,0,0,100,00000001]"   # no outputs, sum A, 1 dB/10 km/h
         out = self.lines(self.F, self.PRE + self.reads() + [cfg, "#modc", "1|set.1 system.kmh=80"]
-                         + ["#gala"] * 5 + ["1|get.1 system.kmh", "#adc_41"] + self.reads()
+                         + ["#gala"] * 16 + ["1|get.1 system.kmh", "#adc_41"] + self.reads()
                          + ["1|set.1 modc.10.enable=0", "#modc"] + self.reads()
                          + ["#mixval=1,1", "1|get.1 modc.version.attributes.ac"])
         c = self.coefs(out)
@@ -3863,7 +3978,7 @@ class SumLevelTest(LinesMixin, unittest.TestCase):
 
     def test_gala_no_mute(self):
         cfg = "1|set.1 modc.10=[1,110,00001E0C,10,0,0,100,00000003]"
-        out = self.lines(self.F, self.PRE + [cfg, "#modc", "#adc_41", "1|set.1 system.kmh=80"] + ["#gala"] * 5
+        out = self.lines(self.F, self.PRE + [cfg, "#modc", "#adc_41", "1|set.1 system.kmh=80"] + ["#gala"] * 16
                          + ["#adc_41"])
         u = [l for l in out if l.startswith("@unmute:")]
         self.assertEqual(u[0], u[1])                                     # no change mute for the sums
@@ -3904,7 +4019,7 @@ class SumLevelTest(LinesMixin, unittest.TestCase):
         vol = "1|set.1 modc.7=[1,16,00010000,71,71,0,0,00000000]"        # sum A
         gala = "1|set.1 modc.10=[1,110,00001E0C,10,0,0,100,00000001]"
         out = self.lines(self.F, self.PRE + ["1|set.1 event.71.value=245", vol, gala, "#modc",
-                                             "1|set.1 system.kmh=80"] + ["#gala"] * 5
+                                             "1|set.1 system.kmh=80"] + ["#gala"] * 16
                          + ["1|set.1 mixer.2.1.1=100", "1|set.1 mixer.position=2"] + ["#mainloop"] * 12 + self.reads())
         c = self.coefs(out)
         self.assertCoefs(c[0][:1], [1.0])                                # -5 dB + 5 dB, also in position 2

@@ -12,6 +12,9 @@
 
 #define GALA_RATE_HZ 8
 #define GALA_KMH_MAX 300
+#define GALA_BOOST_MAX 24  /* hard limit of volume and bass boost, 0.5 dB steps = 12 dB */
+#define GALA_RAMP_MAX 30   /* hard limit of the change rate, 0.1 dB/s */
+#define GALA_KMH_HYST 4    /* speed changes up to this do not move the boost */
 /* source: 0 = command, 1..3 = ground input Imp 1..3 (PIN_QUAD_DECODING_1..3),
  * 4..6 = ground input switch 1..3 (PIN_GROUND_SWITCH_1..3) */
 #define GALA_SRC_COMMAND 0
@@ -42,4 +45,6 @@ int16_t gala_bass_hundredths(void);     /* bass boost for the loudness block, 0.
 uint8_t gala_out_vol(uint8_t ch, uint8_t v);  /* output volume ch 1..8 with the boost */
 uint8_t gala_sum_vol(uint8_t s, uint8_t v);   /* level of sum s 1..2 (A/B) with the boost */
 void gala_pulses_add(uint16_t n);       /* tests: pulses as from the pin interrupt */
+void gala_edge(uint32_t now_2us);       /* one falling edge of the speed signal, debounced */
+uint16_t gala_pulses(void);             /* tests: edges counted and not yet taken */
 #endif

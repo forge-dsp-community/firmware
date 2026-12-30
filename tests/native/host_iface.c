@@ -397,11 +397,31 @@ static void store_cmd(const char *l)
 		printf("@unmute:%d\n", api_autounmute_counter);
 	} else if (!strcmp(l, "#gala")) {             /* PORT (#71): one GALA pass (1/8 s) */
 		gala_mainloop();
+	} else if (!strncmp(l, "#gala_edge=", 11)) {    /* one edge at this time, 2 us units */
+		gala_edge((uint32_t)strtoul(l + 11, 0, 10));
+	} else if (!strcmp(l, "#gala_edges")) {           /* pulses counted and not yet taken */
+		printf("@edges:%u\n", (unsigned)gala_pulses());
 	} else if (!strncmp(l, "#gala_pulses=", 13)) {  /* pulses as from the pin interrupt */
 		gala_pulses_add((uint16_t)atoi(l + 13));
 	} else if (!strcmp(l, "#sysinit_done")) {   /* #81: end of a start (main.c) */
 		if (sysinit_done())
 			mcu_reset_delayed();
+	} else if (!strncmp(l, "#watch=", 7)) {      /* #96: #watch=<seconds>,<1 = the input words of core 1 move> */
+		int s = 0, move = 0;
+		sscanf(l + 7, "%d,%d", &s, &move);
+		while (s-- > 0) {
+			uint8_t *w = (uint8_t *)host_i2c_blockdata(1, 0x68, 0x07);  /* what a PEEK returns */
+			if (w && move)
+				w[7]++;
+			host_ms = (uint16_t)(host_ms + 1000);
+			boot_uptime_ms();  /* as the main loop */
+			for (uint8_t i = 0; i < 64; i++)
+				hw_check_dsp_watch();
+		}
+	} else if (!strcmp(l, "#watch_power_on")) {
+		hw_check_watch_power_on();
+	} else if (!strcmp(l, "#outputs_off")) {
+		api_outputs_off();
 	} else if (!strcmp(l, "#modc_init")) {
 		ctrl_modc_init();
 	} else if (!strcmp(l, "#modc")) {             /* one MODC pass */

@@ -10,6 +10,7 @@
 #include <avr/interrupt.h>
 #include "board.h"
 #include "i2c.h"
+#include "log.h"
 #include "watchdog.h"
 
 /* PORT (#66): bus clock as a build option, 100 kHz as the original (BAUD 155). Transfers that are
@@ -179,6 +180,42 @@ void twi_bus_clear(uint8_t bus)
 	t->MASTER.STATUS = TWI_MASTER_BUSSTATE_IDLE_gc;
 }
 
+/* PORT (#112): frees the bus for the program load of the TAS3108. Unlike twi_bus_clear (as the original:
+ * 8 clocks of 1 us, no STOP) it goes on until SDA is high, at most 9 clocks a round at 100 kHz, and ends
+ * with a STOP, so that every device on the bus is idle afterwards. Only during the start: no other master
+ * may be active. SDA is an input with pull-up (pins.bas), SCL an output. */
+uint8_t twi_bus_recover(uint8_t bus)
+{
+	TWI_t *t = twi(bus);
+	PORT_t *p = port(bus);
+	t->MASTER.CTRLA &= ~TWI_MASTER_ENABLE_bm;
+	p->DIRCLR = PIN0_bm;
+	p->OUTSET = PIN0_bm;
+	for (uint8_t round = 0; round < 3; round++) {
+		for (uint8_t i = 0; i < 9 && !(p->IN & PIN0_bm); i++) {
+			p->OUTCLR = PIN1_bm;
+			_delay_us(5);
+			p->OUTSET = PIN1_bm;
+			_delay_us(5);
+		}
+		p->OUTCLR = PIN1_bm;   /* STOP: SDA low -> high while SCL is high */
+		_delay_us(5);
+		p->OUTCLR = PIN0_bm;
+		p->DIRSET = PIN0_bm;
+		_delay_us(5);
+		p->OUTSET = PIN1_bm;
+		_delay_us(5);
+		p->DIRCLR = PIN0_bm;
+		p->OUTSET = PIN0_bm;
+		_delay_us(10);
+		if (p->IN & PIN0_bm)
+			break;
+	}
+	t->MASTER.CTRLA |= TWI_MASTER_ENABLE_bm;
+	t->MASTER.STATUS = TWI_MASTER_BUSSTATE_IDLE_gc;
+	return twi_sda(bus);
+}
+
 /* libs/interface/V40/5,6: i2cN_sda_wait4silence. The TAS3108 load their program from the
  * EEPROM as bus masters after the reset is released; wait until SDA was quiet for s ms.
  * PORT: "bitwait sda, reset" (DSP starts loading) gets a 2 s limit instead of waiting
@@ -214,8 +251,32 @@ static void i2c_sda_wait4silence_body(uint8_t bus, uint8_t pre, uint8_t s)
 	p->INTCTRL &= ~PORT_INT1LVL_gm;                          /* disable PORTx_INT1 */
 }
 
+/* PORT (#112): SDA low without a single edge: the bus is stuck and the cores cannot load their program (96ELN,
+ * bus 2, about every tenth restart; core 3 then reported an error state and the MCU restarted). Put the
+ * cores back into reset, free the bus and let them load again. The start sequence releases the reset
+ * right before this wait, nothing behind it has been set up yet. */
+#define LOAD_RETRIES 2
+static void reset_cores(uint8_t bus, uint8_t on)
+{
+	if (bus == 1) {
+		if (on) PIN_CLR(PIN_PERIPHERAL_DEVICES_RESET1); else PIN_SET(PIN_PERIPHERAL_DEVICES_RESET1);
+	} else {
+		if (on) PIN_CLR(PIN_PERIPHERAL_DEVICES_RESET2); else PIN_SET(PIN_PERIPHERAL_DEVICES_RESET2);
+	}
+}
+
 void i2c_sda_wait4silence(uint8_t bus, uint8_t pre, uint8_t s)
 {
 	i2c_sda_wait4silence_body(bus, pre, s);
+	for (uint8_t i = 0; i < LOAD_RETRIES && dspboot_diag[bus].edges == 0 && !twi_sda(bus); i++) {
+		reset_cores(bus, 1);
+		delay_ms(10);
+		uint8_t held = !twi_sda(bus);  /* not by the cores */
+		dspboot_diag[bus].recovered += held ? 0x11 : 0x01;
+		twi_bus_recover(bus);
+		log_event(LOG_WARN, LOGM_DSP, LOGE_DSP_BUS_CLEARED, bus, held ? 0x101 : 0x100);
+		reset_cores(bus, 0);
+		i2c_sda_wait4silence_body(bus, pre, s);
+	}
 	boot_mark((uint8_t)(bus == 1 ? BT_DSP_BOOT_BUS1 : BT_DSP_BOOT_BUS2));
 }

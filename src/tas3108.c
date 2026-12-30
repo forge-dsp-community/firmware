@@ -135,6 +135,7 @@ static uint16_t eeprom_get_chksum(const struct dsp_def *d, uint16_t size)
 		sum = (uint16_t)(sum + twi_rbyte(d->bus, 1));
 	sum = (uint16_t)(sum + twi_rbyte(d->bus, 0));
 	twi_stop(d->bus);
+	delay_ms(1);  /* PORT (#112): the STOP is through before the caller changes the bus clock */
 	return sum;
 }
 
@@ -196,11 +197,13 @@ static void eeprom_copy_data(const struct dsp_def *d)
  * The cores cannot load their program then; free the bus (8 SCL pulses) before they start. */
 static void bus_release(const struct dsp_def *d, struct dsp_boot_core *r)
 {
+	/* PORT (#112): twi_stop only starts the STOP, SDA may still be low in it */
+	delay_ms(1);
 	if (twi_sda(d->bus) == 0) {
 		r->bus_cleared++;
 		log_event(LOG_WARN, LOGM_DSP, LOGE_DSP_BUS_CLEARED, d->bus, d->core);
+		twi_bus_recover(d->bus);
 	}
-	i2c_reset(d->bus);  /* clears only if SDA is low */
 }
 
 static void dsp_eeprom_init_body(uint8_t n)
@@ -283,6 +286,7 @@ static void dsp_core_init_body(uint8_t n)
 		return;
 	struct dsp_boot_core *r = &dsp_boot_now.core[d->core - 1];
 	r->found = 1;
+	r->recovered = dspboot_diag[d->bus].recovered;  /* PORT (#112) */
 	/* dsp_N_get_version, dsp_N_get_state: buffer_bytes(4..1) */
 	i2c_device_addr = d->core_adr;
 	i2c_reg = BAS_DSP_SUB_VERSION;
