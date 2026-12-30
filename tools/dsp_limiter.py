@@ -81,18 +81,20 @@ def data_defaults(dbase=DATA_STATE):
     return v
 
 
-def source(out_words, base=COEF_BASE, temps=DATA_TEMPS, dbase=DATA_STATE):
-    """assembler text of the block for the output words of DO1..DO4"""
+def source(out_words, base=COEF_BASE, temps=DATA_TEMPS, dbase=DATA_STATE, in_words=None):
+    """assembler text of the block for the output words of DO1..DO4; in_words: the words before the
+    limiter (default: the output words themselves)"""
     c = layout(base, dbase)
     ta, tr = (f"D_{a:03X}" for a in temps)
     C = lambda n: f"C_{c[n]:03X}"
     D = lambda n: f"D_{c[n]:03X}"
     lines = []
     for k, word in enumerate(out_words):
+        v = f"D_{(in_words or out_words)[k]:03X}"                              # W before the limiter
         w, g, o = f"D_{word:03X}", D(f"g{k}"), C(f"o{k}")
         lines += [
             f"; limiter DO{k + 1} ({w})",
-            f"NOP | CLRACC | LD({w},MD) | NOP | NOP",                            # MD = W
+            f"NOP | CLRACC | LD({v},MD) | NOP | NOP",                            # MD = W
             f"NOP | NOP | LD({g},MC) | NOP | NOP",                               # MC = g (from data memory)
             f"NOP | NOP | LD({D('fs')},MD) | LD({o},MC) | NOP",                  # MR = W * g; MD = FS, MC = O
             "NOP | ADD(ACC,MR,NONE,B) | NOP | NOP | NOP",                         # B = y (ACC = 0); MR = o
@@ -154,14 +156,23 @@ def add_limiter(img, out_words):
     free_data = [a for a in range(0x1C0, 0x3FE) if a not in used_data]
     temps = free_data[:2]
     dbase = next((a for a in free_data[2:] if all(a + i in free_data for i in range(N_DATA))), None)
-    if len(temps) < 2 or dbase is None:
+    # #114: the level block writes its words here, so that a DO word only ever holds the limited value
+    # (the level display reads it by PEEK at any time of the sample)
+    state = set(range(dbase, dbase + N_DATA)) if dbase is not None else set()
+    pre = [a for a in free_data[2:] if a not in state][:4]
+    if len(temps) < 2 or dbase is None or len(pre) < 4:
         raise SystemExit("no free data words for the limiter")
     c = layout(base, dbase)
     subs = [s for s, a, n, k in regs if k == 0 and SUB_MIN <= s < 0xFE][:5]
     if len(subs) < 5:
         raise SystemExit("no five free subaddresses for the limiter")
-    new = asm.assemble(source(out_words, base, temps, dbase))
+    new = asm.assemble(source(out_words, base, temps, dbase, pre))
     i = _last_stop(words)
+    for k, a in enumerate(out_words):
+        at = [j for j, w in enumerate(words) if dis.fields(w)[6] in (1, 2, 3) and dis.fields(w)[7] == a]
+        if len(at) != 1:
+            raise SystemExit(f"DO word 0x{a:03X} is stored {len(at)} times, not once")
+        words[at[0]] = words[at[0]] & ~0x3FF | pre[k]
     prog = words[:i] + new + words[i:]
     # branch targets behind the insertion point move along (none in the Forge programs)
     for w in words[i:]:

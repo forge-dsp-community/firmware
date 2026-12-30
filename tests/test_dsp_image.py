@@ -493,6 +493,22 @@ class LimiterTest(unittest.TestCase):
                 core.frame([0] * 8)
             self.assertLess(core.data[self.L.layout()["g0"]], 0.6 * self.L.ONE, sign)
 
+    def test_output_words_hold_only_limited_values(self):
+        """#114: the level display reads the DO words at any time of a sample: the shipped programs write
+        each of them once, in the limiter block"""
+        for h in sorted(glob.glob(os.path.join(HERE, "..", "src", "flavours", "*", "dsp_opt.h"))):
+            with open(h) as f:
+                t = f.read()
+            b = bytes(int(x, 16) for x in re.findall(r"0x([0-9A-F]{2})", re.search(
+                r"BAS_DATA_TABLE\(dsp_2_code_opt, \d+\) = \{(.*?)\};", t, re.S).group(1)))
+            words = tas3108_dis.program(dsp_image.parse(b[2:2 + (b[0] | b[1] << 8)])[0])
+            do = [int(x, 16) for x in re.search(r"dsp_2_do_word\[4\] = \{(.*?)\}", t).group(1).split(",")]
+            stores = [tas3108_dis.fields(w)[7] for w in words if tas3108_dis.fields(w)[6] in (1, 2, 3, 4)]
+            limited = [tas3108_dis.fields(w)[7] for w in words if tas3108_dis.fields(w)[6] == 3]  # ST(L,DATA)
+            for a in do:
+                self.assertEqual(stores.count(a), 1, (h, hex(a)))
+                self.assertIn(a, limited, (h, hex(a)))
+
     def test_off_is_bit_identical(self):
         """off (defaults): DO of the program with the block equal to the program without it"""
         import dsp_opt_gen
