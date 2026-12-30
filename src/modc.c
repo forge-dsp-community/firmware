@@ -1094,6 +1094,7 @@ static void modc_gala(void)
 
 void ctrl_modc_mainloop(void)
 {
+	api_remote_out_mainloop();  /* PORT (#102) */
 	for (M = 1; M <= MODC_N; M++) {
 		modc_current_output = (uint8_t)(BAS_EVENTS_FIELD_MODC_VALUE + M);
 		watchdog_kick();

@@ -9,6 +9,7 @@
 #include <avr/interrupt.h>
 #include "watchdog.h"
 #include <util/delay.h>
+#include "api.h"
 #include "board.h"
 #include "power.h"
 #include "iface.h"
@@ -110,8 +111,7 @@ void power_poll(uint16_t ms_now)
 		low = 1;
 		low_since = ms_now;
 	} else if ((uint16_t)(ms_now - low_since) >= SHUTDOWN_DEBOUNCE_MS) {
-		PIN_CLR(PIN_CPU_POWER_CTRL_OUT);  /* amplifiers off first, as shutdown() */
-		store_flush();  /* PORT (gui #55): PF6 still holds the supply */
+		api_outputs_off();  /* PORT (#100): mute, amplifiers off, wait; PF6 still holds the supply */
 		shutdown();
 	}
 }

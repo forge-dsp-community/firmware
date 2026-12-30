@@ -70,6 +70,7 @@ uint8_t twi_sda(uint8_t bus) { (void)bus; return 1; }
 uint8_t twi_scl_out(uint8_t bus) { (void)bus; return 1; }
 uint8_t twi_master_status(uint8_t bus) { (void)bus; return 0x01; }  /* bus state idle */
 void twi_bus_clear(uint8_t bus) { (void)bus; }
+uint8_t twi_bus_recover(uint8_t bus) { (void)bus; return 1; }
 
 static void lg(uint8_t bus, const char *fmt, unsigned v)
 {
