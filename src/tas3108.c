@@ -17,6 +17,7 @@
 #include "registers.h"
 #include "tas3108.h"
 #include "dsp_pool.h"
+#include "dsp.h"
 #include "log.h"
 
 #define DSP_CORE_RETRIES 8     /* PORT (#45): 8 x 250 ms = 2 s more per core */
@@ -300,6 +301,9 @@ static void dsp_core_init_body(uint8_t n)
 	i2c_rbuffer(d->bus);
 	for (uint8_t i = 0; i < 4; i++)
 		r->state[i] = buffer_bytes[i + 1];
+	uint8_t state = buffer_byte;
+	dsp_clock_save(d->core);  /* PORT (#120) */
+	buffer_byte = state;
 	log_event(buffer_byte ? LOG_ERROR : LOG_DEBUG, LOGM_DSP, LOGE_DSP_CORE, d->core,
 	          (uint16_t)(buffer_byte | 1u << 8));  /* PORT (#60) */
 	if (buffer_byte > 0x00) {

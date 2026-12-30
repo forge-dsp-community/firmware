@@ -23,6 +23,8 @@ static uint8_t cur_dev[3], state[3];  /* state: 0 idle, 1 addr hi, 2 addr lo, 3 
 /* simple register devices ("#i2cdev=<bus>,<addr hex>"): first written byte = register pointer */
 struct regdev { uint8_t bus, addr, ptr, off, regs[256], used, readonly, block, nack; uint8_t blocks[256][32]; };
 static struct regdev devs[16];
+static uint8_t fault_bus, fault_addr;  /* "#dspfault": the next block read fails and register 0 gets garbage (#120) */
+void host_i2c_fault(uint8_t bus, uint8_t addr) { fault_bus = bus; fault_addr = addr; }
 static struct regdev *cur_rd[3];
 
 static struct regdev *find(uint8_t bus, uint8_t addr);
@@ -135,6 +137,14 @@ void twi_wbyte(uint8_t bus, uint8_t b)
 uint8_t twi_rbyte(uint8_t bus, uint8_t ack)
 {
 	uint8_t v = 0xFF;
+	if (fault_bus == bus && cur_rd[bus] && cur_rd[bus]->block && cur_rd[bus]->addr == fault_addr) {
+		static const uint8_t junk[4] = { 0x06, 0x00, 0x8B, 0xFB };
+		memcpy(cur_rd[bus]->blocks[0], junk, 4);
+		fault_bus = 0;
+		i2c_err = 1;
+		cur_rd[bus]->off++;
+		return (uint8_t)~cur_rd[bus]->blocks[cur_rd[bus]->ptr][cur_rd[bus]->off - 1];
+	}
 	if (cur_rd[bus] && cur_rd[bus]->block)
 		v = cur_rd[bus]->off < 32 ? cur_rd[bus]->blocks[cur_rd[bus]->ptr][cur_rd[bus]->off++] : 0;
 	else if (cur_rd[bus])

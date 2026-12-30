@@ -36,6 +36,7 @@ void host_i2c_add(uint8_t bus, uint8_t addr);
 uint8_t *host_i2c_regs(uint8_t bus, uint8_t addr);
 void host_i2c_readonly(uint8_t bus, uint8_t addr);
 void host_i2c_block(uint8_t bus, uint8_t addr);
+void host_i2c_fault(uint8_t bus, uint8_t addr);
 #include "events.h"
 #include "modc.h"
 #include "adc_hw.h"
@@ -244,6 +245,12 @@ static void store_cmd(const char *l)
 		sscanf(l + 8, "%u,%x", &bus, &addr);
 		host_i2c_add((uint8_t)bus, (uint8_t)addr);
 		host_i2c_block((uint8_t)bus, (uint8_t)addr);
+	} else if (!strncmp(l, "#dspfault=", 10)) {    /* #dspfault=<bus>,<addr hex>: next read disturbed, register 0 overwritten (#120) */
+		unsigned bus, addr;
+		sscanf(l + 10, "%u,%x", &bus, &addr);
+		host_i2c_fault((uint8_t)bus, (uint8_t)addr);
+	} else if (!strcmp(l, "#dspclock")) {           /* the main loop step that repairs register 0 (#120) */
+		dsp_clock_mainloop();
 	} else if (!strncmp(l, "#block=", 7)) {      /* #block=<bus>,<addr hex>,<reg hex>,<n> */
 		unsigned bus, addr, reg, n;
 		sscanf(l + 7, "%u,%x,%x,%u", &bus, &addr, &reg, &n);

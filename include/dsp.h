@@ -35,6 +35,9 @@ void dsp_set_phase_reg(uint32_t value);      /* one output register, dsp_core/ds
 void dsp_init_vum(void);
 void dsp_get_vum(void);
 void dsp_set_reg(uint8_t size);              /* PORT (#58): verified write of buffer_bytes(1..size) */
+void dsp_clock_save(uint8_t core);            /* PORT (#120): keep the clock setup of a core after its start */
+void dsp_clock_mainloop(void);                /* PORT (#120): check the cores whose last transfers failed */
+uint8_t dsp_clock_check(uint8_t core);        /* PORT (#120): compare it, write it back; 1 = it was wrong */
 uint8_t dsp_peek(uint8_t core, uint8_t mem, uint16_t addr, uint8_t out[8]);  /* PORT (#51) */
 void dsp_core_access(uint8_t core, uint8_t peek);  /* PORT (#94): gap between PEEK and write on one core */
 void dsp_core_done(uint8_t core, uint8_t peek);

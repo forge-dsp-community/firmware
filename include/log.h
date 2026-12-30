@@ -30,6 +30,7 @@
 #define LOGE_DSP_EEPROM      1  /* p1 = core, p2 = verify (1 ok, 2 wrong) | written << 8 */
 #define LOGE_DSP_CORE        2  /* p1 = core, p2 = state byte 1 | found << 8 */
 #define LOGE_DSP_BUS_CLEARED 3  /* SDA low after the EEPROM work: p1 = bus, p2 = core */
+#define LOGE_DSP_CLOCK       4  /* #120: clock register overwritten: p1 = core (| 0x80: not repaired), p2 = first two bytes read */
 #define LOGE_PRESET_LOADED   1  /* p1 = preset (0-based) */
 #define LOGE_PRESET_SD       2  /* p1 = file number N of preset_N.cfg */
 #define LOGE_SUPPLY_LOW      1  /* p1 = supply mV */

@@ -2051,6 +2051,18 @@ class ClicklessTest(LinesMixin, unittest.TestCase):
         self.assertTrue(all(e[4] >= 1 for e in first if e[2] == 1))          # none failed
         self.assertIn("system.dsp.trace=[]", tr[1])
 
+    def test_dsp_clock_repair(self):
+        """#120: a disturbed transfer overwrites register 0x00 (clocks, serial ports) of core 1: after the
+        failed read-back the start value is written back, the biquad is right as well"""
+        r = "#block=1,68,00,4"
+        good = [r, "#dspfault=1,68", "1|set.1 biquad.35.3.calc=[1,1000,30,1414,0,128]"] + self.settle() + ["#dspclock", r]
+        set_ = "1|set.1 i2c.1.104.buffer=[0,1,67,0,0]"
+        for prev in ([], ["1|set.1 biquad.35.3.calc=[1,1000,-30,1414,0,128]"] + self.settle()):  # hits the first read / a read-back
+            out = self.lines(self.F, self.PRE + [set_, "#dsp_core=1"] + prev + good)
+            self.assertEqual([l[7:] for l in out if l.startswith("@block:")], ["01430000", "01430000"], prev)
+        out = self.lines(self.F, self.PRE + [set_, "#dspclock", r])              # no failed transfer: left alone
+        self.assertEqual([l[7:] for l in out if l.startswith("@block:")], ["01430000"])
+
     def test_dip_sum_chain(self):
         """a type change on a sum (35/36, S/PDIF from the DSP) fades its chain out of the mixer rows that
         take it (G9/G10) and in again"""
