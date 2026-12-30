@@ -1,7 +1,63 @@
 /* Internal EEPROM access (config eeprom = mapped). License: CC BY-NC-SA 4.0 */
 #include "eram.h"
+#include "flavour.h"
+#include "hwcheck.h"
+#include "registers.h"
 
 uint8_t eram_v30;  /* PORT (#69): EEPROM layout of the V30-96ELN build, see eram.h */
+
+/* PORT (#63): see eram.h */
+static uint8_t cfg_unseen;  /* moved on since the last read; 0 after a start: somebody may know the number */
+
+static void cfg_store(uint32_t v)
+{
+	/* the high byte first: a power loss in between leaves a higher number, never a used one */
+	for (uint8_t i = CFG_VERSION_LEN; i-- > 0;) {
+		uint8_t b = (uint8_t)(v >> (8 * i));
+		if (eram_hw_read(CFG_VERSION_ADDR + i) != b)
+			eram_hw_write(CFG_VERSION_ADDR + i, b);
+	}
+}
+
+void cfg_changed(void)
+{
+	if (cfg_unseen)
+		return;
+	cfg_unseen = 1;
+	uint32_t v = eram_rd(CFG_VERSION_ADDR);
+	if (v != 0xFFFFFFFFUL)  /* never read: nobody knows a number */
+		cfg_store(v + 1);
+}
+
+uint32_t cfg_version(void)
+{
+	uint32_t v = eram_rd(CFG_VERSION_ADDR);
+	if (v == 0xFFFFFFFFUL)
+		cfg_store(v = 1);
+	cfg_unseen = 0;
+	return v;
+}
+
+/* written by the firmware on its own, or not a setting: the number stays */
+static uint8_t cfg_not(uint16_t a)
+{
+	return (a >= ERAM_ERROR_COUNT_TYPE_ERAM && a < ERAM_ERROR_COUNT_ERAM + 2u * BAS_ERROR_COUNT_MAX)
+	    || a == ERAM_DEVICE_BOOTCYCLES_ERAM || a == ERAM_DEVICE_BOOTCYCLES_ERAM + 1
+	    || a == ERAM_EEPROM_BOOTLOADER_SEQ_1 || a == ERAM_EEPROM_BOOTLOADER_SEQ_2
+	    || a == ERAM_EL(REGISTERS_ERAM, BAS_REG_STARTUP_STATE)
+	    || a == ERAM_EL(REGISTERS_ERAM, BAS_REG_LOAD_PRESET)  /* the answer names the preset */
+	    || a == EE_DSP_RESTART || a == EE_WATCH_TRIPS;
+}
+
+void eram_wb(uint16_t a, uint8_t v)
+{
+	a = eram_at(a);
+	if (eram_hw_read(a) == v)
+		return;
+	if (!cfg_not(a))
+		cfg_changed();
+	eram_hw_write(a, v);
+}
 
 void eram_read_str(uint16_t a, uint8_t size, char *dst)
 {

@@ -36,11 +36,22 @@ static inline uint16_t eram_at(uint16_t a) { return a; }
 static inline uint8_t eram_rb(uint16_t a) { return eram_hw_read(eram_at(a)); }
 static inline uint16_t eram_rw(uint16_t a) { return eram_rb(a) | (uint16_t)eram_rb(a + 1) << 8; }
 /* PORT: identical bytes are not rewritten (same content as BASCOM, less wear) */
-static inline void eram_wb(uint16_t a, uint8_t v) { a = eram_at(a); if (eram_hw_read(a) != v) eram_hw_write(a, v); }
+void eram_wb(uint16_t a, uint8_t v);
 static inline void eram_ww(uint16_t a, uint16_t v) { eram_wb(a, v & 0xFF); eram_wb(a + 1, v >> 8); }
 static inline uint32_t eram_rd(uint16_t a) { return eram_rw(a) | (uint32_t)eram_rw(a + 2) << 16; }
 static inline void eram_wd(uint16_t a, uint32_t v) { eram_ww(a, v & 0xFFFF); eram_ww(a + 2, v >> 16); }
 /* BASCOM "string * n" in ERAM: n + 1 bytes, read up to NUL, write chars + NUL */
 void eram_read_str(uint16_t a, uint8_t size, char *dst);  /* dst: size bytes */
 void eram_write_str(uint16_t a, uint8_t size, const char *s);
+
+/*
+ * PORT (#63): number of the stored settings (MCU EEPROM and the EEPROMs on I2C), for the cache of the
+ * GUI: get system.cfg.version. cfg_version() reads it; the first change of the settings after that moves
+ * it on before it writes, the following ones do not (one EEPROM write per read, not per change). It only
+ * goes up, also over a factory reset, the memory test and a restore from the card.
+ */
+#define CFG_VERSION_ADDR 0x0F18u  /* u32, 0xFFFFFFFF = never read */
+#define CFG_VERSION_LEN  4u
+void cfg_changed(void);           /* before every write of settings; eram_wb does it itself */
+uint32_t cfg_version(void);
 #endif

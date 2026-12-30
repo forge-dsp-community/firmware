@@ -23,7 +23,6 @@
 #include "eram.h"
 #include "log.h"
 
-#define EE_DSP_RESTART 0x0F11  /* byte: 1 = the last start restarted for missing DSP cores */
 uint8_t hw_dsp_restarted;
 void mcu_reset(void);  /* power.c: software reset */
 
@@ -90,7 +89,6 @@ void hw_check_dsp_restart(void)
 #define WATCH_SAME 3
 #define WATCH_MIN_UPTIME_MS 60000UL
 #define WATCH_MAX_TRIPS 3
-#define EE_WATCH_TRIPS 0x0F17  /* byte: restarts by the watch since the last power-on, 0xFF = 0 */
 static uint8_t watch_cnt, watch_same, watch_valid;
 static uint8_t watch_moved, watch_off;
 static uint8_t watch_prev[4][6];

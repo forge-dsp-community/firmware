@@ -56,6 +56,7 @@ static uint8_t keep(uint16_t a)
 	return a == 0x0F00 || a == 0x0F01      /* identity.c: magic, index (model/PCB) */
 	    || (a >= 0x0F04 && a <= 0x0F0B)    /* supply.c EE_CAL: raw1, mV1, raw2, mV2 */
 	    || a == 0x0F0F || a == 0x0F10      /* supply.c EE_VCCCAL */
+	    || (a >= CFG_VERSION_ADDR && a < CFG_VERSION_ADDR + CFG_VERSION_LEN)  /* #63: no number twice */
 	    || (a >= IDENTITY_SERIAL_ADDR && a <= IDENTITY_SERIAL_ADDR + IDENTITY_SERIAL_LEN);  /* production number */
 }
 

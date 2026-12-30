@@ -4,6 +4,7 @@
  */
 #include "i2c.h"
 #include "bas_data.h"
+#include "eram.h"
 #include "registers.h"
 
 uint8_t buffer_bytes[BAS_BUFFER_BYTES_MAX + 1];
@@ -131,6 +132,7 @@ void i2c_wbuffer_eeprom(uint8_t bus)
 		return;
 	const uint8_t dev = i2c_device_addr, size = i2c_size;
 	const uint16_t addr = i2c_addr;
+	cfg_changed();  /* PORT (#63): presets and biquads */
 	for (uint8_t attempt = 0; attempt < 3; attempt++) {
 		i2c_device_addr = dev; i2c_addr = addr; i2c_size = size;
 		wbuffer_eeprom(bus);
