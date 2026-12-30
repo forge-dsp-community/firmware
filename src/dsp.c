@@ -85,6 +85,8 @@ void dsp_calc_reg(void) { dsp_reg = flow_bq_reg(dsp_bq_virt_nr); }
 #define REG_CLOCK 0x00
 static uint8_t clock_ref[BAS_MODUL_TAS3108_CORES + 1][4], clock_known, clock_suspect;
 
+static void clock_note(uint8_t core, uint8_t repaired, const uint8_t was[4]);
+
 /* every transfer with a core goes through these two: a bus error makes its clock setup suspect */
 static void core_read(const struct core *c)
 {
@@ -136,11 +138,11 @@ uint8_t dsp_clock_check(uint8_t core)
 		i2c_wbuffer(c->bus);
 		delay_ms(DSP_WRITEDELAY);
 		if (clock_read(c, b) && !memcmp(b, clock_ref[core], 4)) {
-			log_event(LOG_ERROR, LOGM_DSP, LOGE_DSP_CLOCK, core, (uint16_t)(a[3] << 8 | a[2]));
+			clock_note(core, 1, a);
 			return 1;
 		}
 	}
-	log_event(LOG_ERROR, LOGM_DSP, LOGE_DSP_CLOCK, (uint8_t)(core | 0x80), (uint16_t)(a[3] << 8 | a[2]));
+	clock_note(core, 0, a);
 	return 0;
 }
 
@@ -218,7 +220,8 @@ static uint16_t gap_t[BAS_MODUL_TAS3108_CORES + 1];
 /* PORT (#94): trace of the last DSP accesses, `get system.dsp.trace` = [[ms, core, kind, reg, info], ...]
  * oldest first. kind: 1 verified write (info = attempts, 0 = failed after all), 2 plain write,
  * 3 mixer row, 4 PEEK, 5 wait between PEEK and write (info = ms). After a failed write it records
- * DSP_TRACE_AFTER more and then stops until `set system.dsp.trace=0`. */
+ * DSP_TRACE_AFTER more and then stops until `set system.dsp.trace=0`; kind 10 is always recorded:
+ * register 0 was overwritten (#120), reg = first byte read, info = 1 written back, 0 = failed. */
 #define DSP_TRACE_N 32
 #define DSP_TRACE_AFTER 16
 static struct { uint16_t ms; uint8_t core, kind, reg, info; } trace[DSP_TRACE_N];
@@ -226,7 +229,7 @@ static uint8_t trace_pos, trace_left = 0xFF;
 
 void dsp_trace(uint8_t core, uint8_t kind, uint8_t reg, uint8_t info)
 {
-	if (trace_left == 0)
+	if (trace_left == 0 && kind != 10)
 		return;
 	trace[trace_pos].ms = BOOT_RAW_TO_MS(boot_clock_raw());
 	trace[trace_pos].core = core;
@@ -235,9 +238,15 @@ void dsp_trace(uint8_t core, uint8_t kind, uint8_t reg, uint8_t info)
 	trace[trace_pos].info = info;
 	trace_pos = (uint8_t)((trace_pos + 1) % DSP_TRACE_N);
 	if (trace_left != 0xFF)
-		trace_left--;
+		trace_left -= trace_left != 0;
 	else if (kind == 6)
 		trace_left = DSP_TRACE_AFTER;  /* from the first read-back mismatch on */
+}
+
+static void clock_note(uint8_t core, uint8_t repaired, const uint8_t was[4])
+{
+	dsp_trace(core, 10, was[3], repaired);
+	log_event(LOG_ERROR, LOGM_DSP, LOGE_DSP_CLOCK, (uint8_t)(repaired ? core : core | 0x80), (uint16_t)(was[3] << 8 | was[2]));
 }
 
 void dsp_trace_reset(void)

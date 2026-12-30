@@ -2058,7 +2058,8 @@ class ClicklessTest(LinesMixin, unittest.TestCase):
         good = [r, "#dspfault=1,68", "1|set.1 biquad.35.3.calc=[1,1000,30,1414,0,128]"] + self.settle() + ["#dspclock", r]
         set_ = "1|set.1 i2c.1.104.buffer=[0,1,67,0,0]"
         for prev in ([], ["1|set.1 biquad.35.3.calc=[1,1000,-30,1414,0,128]"] + self.settle()):  # hits the first read / a read-back
-            out = self.lines(self.F, self.PRE + [set_, "#dsp_core=1"] + prev + good)
+            out = self.lines(self.F, self.PRE + [set_, "#dsp_core=1"] + prev + good + ["1|get.1 system.dsp.trace"])
+            self.assertIn(",1,10,6,1]", [l for l in out if "dsp.trace=" in l][0])
             self.assertEqual([l[7:] for l in out if l.startswith("@block:")], ["01430000", "01430000"], prev)
         out = self.lines(self.F, self.PRE + [set_, "#dspclock", r])              # no failed transfer: left alone
         self.assertEqual([l[7:] for l in out if l.startswith("@block:")], ["01430000"])
