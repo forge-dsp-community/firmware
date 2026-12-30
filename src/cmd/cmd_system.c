@@ -798,9 +798,9 @@ static void cmd_get_system_spdif(void)
 {
 #if BAS_MODUL_CT7302 > 0
 	uint16_t w3 = req_w(cmd_req_word_three);
-	if (w3 != 0x6F75 && w3 != 0x7261 && w3 != 0x686F && w3 != 0x7265) { cmd_error_unknown(); return; }
+	if (w3 != 0x6F75 && w3 != 0x7261 && w3 != 0x686F) { cmd_error_unknown(); return; }
 	cmd_answer_header();
-	out_u16(w3 == 0x7265 ? ct7302_20_resets : w3 == 0x7261 ? ct7302_spdif_rate() : w3 == 0x686F ? ct7302_spdif_hold() : ct7302_spdif_out_dsp());
+	out_u16(w3 == 0x7261 ? ct7302_spdif_rate() : w3 == 0x686F ? ct7302_spdif_hold() : ct7302_spdif_out_dsp());
 	out_crlf();
 #else
 	cmd_error_unknown();
@@ -1469,7 +1469,7 @@ static void cmd_get_system_help(void);
 	X("startup|.N|.*|.time", cmd_get_system_startup) /* PORT extension (#40, #67) */ \
 	X("supply||.cal|.low|.mute|.raw|.source|.vcc", cmd_get_system_supply) /* PORT extension (#46) */ \
 	X("shutdown|.hold", cmd_get_system_shutdown) /* PORT extension (#68) */ \
-	X("spdif|.out|.rate|.hold|.resets", cmd_get_system_spdif) /* PORT extension (#82, #83, #95, #130) */ \
+	X("spdif|.out|.rate|.hold", cmd_get_system_spdif) /* PORT extension (#82, #83, #95) */ \
 	X("uptime", cmd_get_system_uptime) /* PORT extension */ \
 	X("timing", cmd_get_system_timing) /* PORT extension (#72) */ \
 	X("kmh", cmd_get_system_kmh) /* PORT extension (#71) */ \

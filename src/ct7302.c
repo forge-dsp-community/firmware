@@ -125,13 +125,8 @@ void ct7302_20_set_mux(uint8_t channel)
 	rmw(BAS_CT7302_REG_INPUT_SRCMODE, 0xF8, channel);
 }
 
-#define SPDIF_VOL_START 0x24  /* registers 9/10 after reset: -18 dB (plus VOLUME_SHIFT_GAIN, 0 dB here) */
-
-static uint8_t vol_20[2] = {SPDIF_VOL_START, SPDIF_VOL_START};   /* registers 9/10 of (20), for the recovery (#130) */
-
 void ct7302_20_set_vol(uint8_t channel, uint8_t value)
 {
-	vol_20[channel == 1] = (uint8_t)(255 - value);
 	if (!(hardware_other & (1u << BAS_CT7302_20_RDY)))
 		return;
 	i2c_device_addr = 0x20;
@@ -158,6 +153,8 @@ void ct7302_22_set_mux(uint8_t channel)
  * it looks at. 1 = fixed on input 7, the scan only asks the active input. Not with the four channel
  * option (0x22 is the receiver of optical 2 then). */
 #define EE_SPDIF_OUT 0x0F14   /* 1 = from the DSP, 0/0xFF = input scan */
+
+#define SPDIF_VOL_START 0x24  /* registers 9/10 after reset: -18 dB (plus VOLUME_SHIFT_GAIN, 0 dB here) */
 
 #define EE_SPDIF_RATE 0x0F15  /* #83: output rate in kHz (table below), 0/0xFF = reference clock */
 
@@ -280,46 +277,6 @@ uint8_t ct7302_20_spdif_locked(void)
 		return 0;
 	i2c_device_addr = 0x20;
 	return (r(REG_STATUS_8E) & LOCK_BITS) == LOCK_BITS;
-}
-
-/* PORT (#130): output PLL of (20), 0x8E bit 2 CTRL_OUT_PLL_256FS_LOCK_IN. It is locked with and without a
- * source (0x0F, 0x84, 0x85). Without it nothing reaches the DSP although the receiver has lock (0x0B, seen
- * after a stop of DSP core 1). Three calls (1 s each) in a row without it: restart the chip, set it up again
- * on the next call. After three tries without success wait for the next start of the Forge. */
-#define OUT_PLL_LOCK  0x04
-#define RECOVER_AFTER 3
-#define RECOVER_TRIES 3
-static uint8_t pll_lost, pll_tries;
-uint8_t ct7302_20_resets;   /* since the start, get system.spdif.resets */
-
-void ct7302_20_watch(void)
-{
-	if (!(hardware_other & (1u << BAS_CT7302_20_RDY)))
-		return;
-	i2c_device_addr = 0x20;
-	if (pll_lost == RECOVER_AFTER) {   /* restarted on the last call */
-		pll_lost = 0;
-		w(BAS_CT7302_REG_VOL_LEFT, 0xFF);   /* silent until the input is selected */
-		w(BAS_CT7302_REG_VOL_RIGHT, 0xFF);
-		ct7302_init_sub();
-		rmw(BAS_CT7302_REG_INPUT_SRCMODE, 0xF8, ct7302_active_channel);
-		w(BAS_CT7302_REG_VOL_LEFT, vol_20[0]);
-		w(BAS_CT7302_REG_VOL_RIGHT, vol_20[1]);
-		return;
-	}
-	uint8_t st = r(REG_STATUS_8E);
-	if (i2c_err)
-		return;
-	if (st & OUT_PLL_LOCK) {
-		pll_lost = pll_tries = 0;
-		return;
-	}
-	if (pll_tries >= RECOVER_TRIES || ++pll_lost < RECOVER_AFTER)
-		return;
-	pll_tries++;
-	if (ct7302_20_resets < 255)
-		ct7302_20_resets++;
-	chip_restart(0x20);
 }
 
 uint8_t ct7302_spdif_hold(void)
