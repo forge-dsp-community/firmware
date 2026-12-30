@@ -426,6 +426,8 @@ static void store_cmd(const char *l)
 		hw_check_watch_power_on();
 	} else if (!strcmp(l, "#outputs_off")) {
 		api_outputs_off();
+	} else if (!strcmp(l, "#mark")) {             /* separates passes in the bus log */
+		printf("@mark\n");
 	} else if (!strcmp(l, "#modc_init")) {
 		ctrl_modc_init();
 	} else if (!strcmp(l, "#modc")) {             /* one MODC pass */

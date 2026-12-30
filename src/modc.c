@@ -861,15 +861,19 @@ uint8_t modc_type_version(uint8_t t)
  *                      223 = 0 dB); 0 = gain.spdif.1
  *   PORT: flags 2      reference (no boost at or above), 0 = 223
  *   PORT: event 2      step per MODC pass (32 Hz) in 0.01 dB, 0 = 20 (0.2 dB); smaller steps
- *                      make smaller transients while the shelves track (#51), but track slower
+ *                      make smaller transients while the shelves track (#51), but track slower.
+ *                      On the input path both shelves moving at once take turns: half the rate
  *   PORT: event 3      input mask (bit n = core-1 input n+1): the measured RMS level of these
  *                      inputs is the volume (255 = 0 dBFS RMS, 0.5 dB/step), see level.h;
  *                      0 = event 1 / gain.spdif as before. Event 4: time constant in 0.1 s
  * The boost is capped at 12 dB (data_power_gain), writes only the DSP (no EEPROM, no mute).
- * PORT (#77): the slots must be free (no active filter of the loaded preset); at 0 dB they get the
- * stored biquad back, an active filter there is never replaced.
+ * PORT (#77): the slots must be free (no active filter of the loaded preset), an active filter there is
+ * never replaced. Switched on, off or to other channels with the outputs muted; in between the shelves
+ * stay in the slots, also at 0 dB (LD_RELEASE gives them back to the stored biquads).
  * Output (event 96+N): bass boost in 0.5 dB steps. */
 static int16_t ld_cur[2][MODC_N + 1];   /* hundredths of dB: [0] bass, [1] treble; -1 = rewrite */
+#define LD_RELEASE (-1)
+static uint8_t ld_turn;
 static uint8_t ld_valid[MODC_N + 1], ld_moving[MODC_N + 1], ld_mask[MODC_N + 1];
 
 /* run the loudness blocks again: volume source changed (gain.spdif) or biquads rewritten */
@@ -950,12 +954,16 @@ static void loudness_write(uint8_t c, uint8_t ch, uint8_t last_offset, uint8_t t
 		return;
 	uint32_t raw[6];
 	uint16_t nr = (uint16_t)(flow_bq_offset(ch) + lim - last_offset);
-	if (hundredths > 0 && slot_busy(c, (uint8_t)(1 - last_offset), nr))
+	uint8_t busy = hundredths >= 0 && slot_busy(c, (uint8_t)(1 - last_offset), nr);
+	if (hundredths > 0 && busy)
 		return;  /* PORT (#77): a filter of the preset (e.g. after a preset change) is never replaced */
-	if (hundredths <= 0) {
+	if (hundredths < 0 || busy) {
 		/* PORT fix (#77): 0 dB gives the slot back to the stored filter of the preset; it wrote a
 		 * pass-through here, so filters in the last two slots were gone from the DSP after the
-		 * start, a preset load or switching the block off, until they were written again */
+		 * start, a preset load or switching the block off, until they were written again.
+		 * A free slot of a running block keeps the shelf at 0 dB instead (flat, same poles): the DSP takes
+		 * the coefficients one by one, and from a pass-through to a shelf that mix is unstable for some
+		 * samples, a full scale spike each time the volume came below the reference (as #92) */
 		if (store_preset < BAS_MODUL_MAX_PRESET)
 			store_restore_biquad(nr);  /* no preset loaded yet: its load writes the slot */
 		return;
@@ -1028,10 +1036,25 @@ static void modc_loudness(void)
 		int32_t t = (int32_t)target[0] + gala_bass_hundredths();
 		target[0] = (int16_t)(t > 1200 ? 1200 : t);
 	}
+	uint8_t on = modc_enable[M] > 0;
+	if (!on && !ld_valid[M]) {  /* never ran since the preset load: nothing in the slots */
+		out(0);
+		ld_moving[M] = 0;
+		return;
+	}
+	if ((!on || !ld_valid[M] || ld_mask[M] != mask) && store_preset < BAS_MODUL_MAX_PRESET)
+		api_set_out_mute_change();  /* pass-through <-> shelf clicks, see loudness_write */
+	if (!on) {
+		for (uint8_t k = 0; k < 2; k++)
+			loudness_apply(ld_mask[M], k, freq[k], LD_RELEASE);
+		ld_valid[M] = ld_moving[M] = 0;
+		out(0);
+		return;
+	}
 	if (!ld_valid[M] || ld_mask[M] != mask) {
-		if (ld_valid[M] && (ld_mask[M] & ~mask))  /* channels dropped from the block: flat */
+		if (ld_valid[M] && (ld_mask[M] & ~mask))  /* channels dropped from the block */
 			for (uint8_t k = 0; k < 2; k++)
-				loudness_apply((uint8_t)(ld_mask[M] & ~mask), k, freq[k], 0);
+				loudness_apply((uint8_t)(ld_mask[M] & ~mask), k, freq[k], LD_RELEASE);
 		ld_cur[0][M] = ld_cur[1][M] = -1;
 		ld_mask[M] = mask;
 		ld_valid[M] = 1;
@@ -1041,9 +1064,14 @@ static void modc_loudness(void)
 	if (step % 10 == 0)  /* 0.1 dB grid as before: unchanged results for the default step */
 		for (uint8_t k = 0; k < 2; k++)
 			target[k] = (int16_t)(target[k] / 10 * 10);
+	/* Sums A/B: four biquads of DSP core 1 per pass stopped the core while the volume was dragged (2 of 15
+	 * drags on the device, as #94). While both shelves move they take turns there, two biquads per pass;
+	 * the first write is muted and goes at once */
+	uint8_t only = 2;
+	if ((mask & 0x10) && ld_cur[0][M] >= 0 && ld_cur[0][M] != target[0] && ld_cur[1][M] != target[1])
+		only = ld_turn ^= 1;
 	for (uint8_t k = 0; k < 2; k++) {
-		/* switched off: straight to 0 dB, the block does not run again to finish a ramp */
-		int16_t next = modc_enable[M] ? ld_step(ld_cur[k][M], target[k], step) : target[k];
+		int16_t next = k == (only ^ 1) ? ld_cur[k][M] : ld_step(ld_cur[k][M], target[k], step);
 		if (next != ld_cur[k][M]) {
 			loudness_apply(mask, k, freq[k], next);
 			ld_cur[k][M] = next;

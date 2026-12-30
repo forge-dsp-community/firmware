@@ -3301,15 +3301,54 @@ class LoudnessTest(LinesMixin, unittest.TestCase):
             cfg = "1|set.1 modc.9=[1,108,10DF280F,70,0,0,0,00000000]"   # input 35/36, ref 223, 0.40, 0.15
             reads = self.blocks(f, 35, None) + self.blocks(f, 36, None)
             out = self.lines(f, self.PRE + [cfg, "1|set.1 event.70.value=183", "#modc"] + reads   # -20 dB
-                             + ["1|set.1 event.70.value=193", "#modc"] + reads                      # -15 dB: ramp
+                             + ["1|set.1 event.70.value=193", "#modc", "#modc"] + reads             # -15 dB: ramp, in turns
                              + ["1|set.1 modc.9.enable=0", "#modc"] + reads)
             b = [l[7:] for l in out if l.startswith("@block:")]
             bass, treb = self.ref(f, 14, 100, 80), self.ref(f, 15, 10000, 30)
             self.assertEqual(b[0:4], [bass, treb, bass, treb], f)        # first write: target directly
-            self.assertEqual(b[4], self.ref(f, 14, 100, 78), f)          # then 0.2 dB per pass
+            self.assertEqual(b[4], self.ref(f, 14, 100, 78), f)          # then 0.2 dB per turn
             self.assertEqual(b[5], self.ref(f, 15, 10000, 28), f)
             flat = self.ref(f, 0, 0, 0)
             self.assertEqual(b[8:12], [flat] * 4, f)                     # off: 0 dB at once
+
+    def flat_shelf(self, block):
+        """a shelf at 0 dB: B0 = 1, B1 = -A1, B2 = -A2 exactly, with the poles of the shelf"""
+        w = [int(block[i:i + 8], 16) for i in range(0, 40, 8)]    # B0 B1 B2 A1 A2, 28 bits
+        return w[0] == 0x00800000 and w[3] != 0 and (w[1] + w[3]) % (1 << 28) == 0 and (w[2] + w[4]) % (1 << 28) == 0
+
+    def test_no_pass_through_while_playing(self):
+        """The DSP takes the coefficients one by one: from a pass-through to a shelf the mix is unstable for some
+        samples (loud spike). So a running block keeps the shelf at 0 dB, and it is put in and taken out muted."""
+        f = "V40-96ELN"
+        reads = self.blocks(f, 35, None)
+        loop = ["#mainloop"] * 200
+        out = self.lines(f, self.PRE + loop + ["1|set.1 event.70.value=230"] + reads
+                         + ["1|set.1 modc.9=[1,108,10DF280F,70,0,0,0,00000000]", "#modc", "#mutechg"] + reads + loop + ["#mutechg",
+                            "1|set.1 event.70.value=203"] + loop + ["#mutechg"] + reads + ["1|set.1 event.70.value=230"] + loop + reads
+                         + ["#mutechg", "1|set.1 modc.9.enable=0", "#modc", "#mutechg"] + reads)
+        b = [l[7:] for l in out if l.startswith("@block:")]
+        mute = [l for l in out if l.startswith("@mutechg:")]
+        bypass = self.ref(f, 0, 0, 0)
+        self.assertEqual(b[0:2] + b[8:10], [bypass] * 4)
+        self.assertTrue(all(self.flat_shelf(x) for x in b[2:4] + b[6:8]), b)
+        self.assertEqual(b[4], self.ref(f, 14, 100, 40))
+        self.assertEqual(mute, ["@mutechg:255", "@mutechg:0", "@mutechg:0", "@mutechg:0", "@mutechg:255"])
+
+    def test_sums_two_biquads_per_pass(self):
+        """Four biquads per pass on DSP core 1 stopped it while the volume was dragged: at most two now"""
+        f = "V40-96ELN"
+        regs = {b.split(",")[2] for ch in (35, 36) for b in self.blocks(f, ch, None)}
+        out = self.lines(f, self.PRE + ["1|set.1 modc.9=[1,108,10DF280F,70,0,0,0,00000000]", "1|set.1 event.70.value=230"]
+                         + ["#mainloop"] * 200 + ["1|set.1 event.70.value=183", "#i2clog=1"] + ["#modc", "#mark"] * 70)
+        n, passes = 0, []
+        for l in out:
+            if l == "@mark":
+                passes.append(n); n = 0
+            m = re.match(r"@i2c1: S 68 (\w\w) (\w\w ){20}P", l)
+            n += bool(m and m[1] in regs)
+        self.assertEqual(len(passes), 70)
+        self.assertEqual(max(passes), 2)
+        self.assertEqual(sum(passes), 2 * (40 + 15))     # 8 dB bass, 3 dB treble in 0.2 dB steps, both sums
 
     def test_step_event2(self):
         """#51: event 2 = step per pass in 0.01 dB; 0.05 dB steps between the 0.1 dB table values."""
@@ -3317,11 +3356,11 @@ class LoudnessTest(LinesMixin, unittest.TestCase):
         cfg = "1|set.1 modc.9=[1,108,10DF280F,70,5,0,0,00000000]"   # step 0.05 dB
         reads = self.blocks(f, 35, None)
         out = self.lines(f, self.PRE + [cfg, "1|set.1 event.70.value=183", "#modc"] + reads   # -20 dB
-                         + ["1|set.1 event.70.value=193", "#modc"] + reads                      # -15 dB
-                         + ["#modc"] + reads)
+                         + ["1|set.1 event.70.value=193", "#modc", "#modc"] + reads             # -15 dB
+                         + ["#modc", "#modc"] + reads)
         b = [l[7:] for l in out if l.startswith("@block:")]
         self.assertEqual(b[0], self.ref(f, 14, 100, 80))      # first write: target (8.0 dB)
-        self.assertEqual(b[2], self.ref(f, 14, 100, 79.5))    # then 0.05 dB per pass
+        self.assertEqual(b[2], self.ref(f, 14, 100, 79.5))    # then 0.05 dB per turn
         self.assertEqual(b[3], self.ref(f, 15, 10000, 29.5))
         self.assertEqual(b[4], self.ref(f, 14, 100, 79))      # 7.9 dB: table value again
         self.assertNotEqual(b[2], b[4])
@@ -3331,8 +3370,8 @@ class LoudnessTest(LinesMixin, unittest.TestCase):
         reads = self.blocks(f, 35, None)
         out = self.lines(f, self.PRE + ["1|set.1 gain.spdif.1=223",                          # 0 dB: no boost
                                         "1|set.1 modc.9=[1,108,10000000,0,0,0,0,00000000]",  # input path, defaults
-                                        "#modc", "1|set.1 gain.spdif.1=203", "#modc"] + reads
-                                       + ["#modc"] * 25 + reads)
+                                        "#modc", "1|set.1 gain.spdif.1=203", "#modc", "#modc"] + reads
+                                       + ["#modc"] * 40 + reads)
         b = [l[7:] for l in out if l.startswith("@block:")]
         self.assertEqual(b[0], self.ref(f, 14, 100, 2))    # gain.spdif triggers the block: first 0.2 dB step
         self.assertEqual(b[1], self.ref(f, 15, 10000, 2))
@@ -3501,10 +3540,9 @@ class LevelTest(LinesMixin, unittest.TestCase):
         reads = LoudnessTest.blocks(self, f, 35, None)
         cfg = "1|set.1 modc.9=[1,108,10D7280F,0,0,192,0,00000000]"   # path 35/36, ref 215, in7+in8
         out = self.lines(f, self.PRE + [cfg, "#modc"] + reads                  # no level yet: no boost
-                         + ["#level_feed=-30,3000"] + ["#modc"] * 25 + reads)  # -10 dB below ref, ramp done
+                         + ["#level_feed=-30,3000"] + ["#modc"] * 40 + reads)  # -10 dB below ref, ramp done
         b = [l[7:] for l in out if l.startswith("@block:")]
-        flat = LoudnessTest.ref(self, f, 0, 0, 0)
-        self.assertEqual(b[0:2], [flat, flat])
+        self.assertTrue(all(LoudnessTest.flat_shelf(self, x) for x in b[0:2]), b)
         self.assertEqual(b[2], LoudnessTest.ref(self, f, 14, 100, 40))       # 0.40 x 10 dB
         self.assertEqual(b[3], LoudnessTest.ref(self, f, 15, 10000, 15))
 
@@ -3635,12 +3673,11 @@ class GalaTest(LinesMixin, unittest.TestCase):
                          + ["1|set.1 system.kmh=80", "#gala", "#modc"] * 40 + reads + ["1|get.1 system.kmh"]
                          + ["1|set.1 modc.10.type=0", "#modc"] + ["#modc"] * 40 + reads + ["1|get.1 system.kmh"])
         b = self.blocks(out)
-        flat = LoudnessTest.ref(self, f, 0, 0, 0)
-        self.assertEqual(b[0:2], [flat, flat])
+        self.assertTrue(all(LoudnessTest.flat_shelf(self, x) for x in b[0:2]), b)
         self.assertEqual(b[2], LoudnessTest.ref(self, f, 14, 100, 60))   # +6 dB bass (limit)
-        self.assertEqual(b[3], flat)                                     # treble untouched
+        self.assertEqual(b[3], b[1])                                     # treble untouched
         self.assertEqual(self.kmh(out)[0], [80, 0, 60, 0])
-        self.assertEqual(b[4:6], [flat, flat])                           # type changed: GALA released
+        self.assertEqual(b[4:6], b[0:2])                                 # type changed: GALA released
         self.assertEqual(self.kmh(out)[1], [0, 0, 0, 255])
 
     def test_type_version(self):
