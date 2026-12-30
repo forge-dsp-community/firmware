@@ -11,6 +11,7 @@
 #include "api.h"
 #include "board.h"
 #include "cmd.h"
+#include "ct7302.h"
 #include "events.h"
 #include "modc.h"
 #include "ir.h"
@@ -79,6 +80,10 @@ void loopcall(uint16_t bits)
 #if BAS_MODUL_CS8416 == 0
 		if (PIN_READ(PIN_OPTION_SPDIF_4CH) == 0x00)
 			T(LT_SPDIF, events_spdif_mainloop());
+#if BAS_MODUL_CT7302 > 0
+		else
+			T(LT_SPDIF, ct7302_20_watch());   /* PORT (#130): four channel mode has no scan */
+#endif
 #endif
 		watchdog_kick();
 	}

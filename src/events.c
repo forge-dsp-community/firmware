@@ -222,6 +222,7 @@ static uint8_t spdif_scan_held(void)
 /* CT7302 (22) scans the inputs; the active input of (20) is asked there instead */
 void events_spdif_mainloop(void)
 {
+	ct7302_20_watch();              /* PORT (#130) */
 	if (ct7302_spdif_out_dsp()) {   /* PORT (#82): no scan, CT7302 (22) sends the DSP output */
 		events_spdif_ch = ct7302_active_channel;
 		spdif_setevent(ct7302_20_get_form_state());

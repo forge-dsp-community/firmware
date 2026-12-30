@@ -784,12 +784,13 @@ class DacTest(unittest.TestCase):
         self.assertIn("@0: <.1 system.errors=[[19,1]]\\r\\n", out)  # es90x8pro_rdy 2 + 17
 
 
-def ct7302_init_transfers(adr, opt32=False):
-    """libs/spdif/ct7302/functions.bas ct7302_init_sub on a device with all registers 0x00"""
+def ct7302_init_transfers(adr, opt32=False, restart=True):
+    """libs/spdif/ct7302/functions.bas ct7302_init_sub on a device with all registers 0x00; #130: after a
+    restart of the chip (register 0x9F)"""
     a, ar = f"{adr:02X}", f"{adr + 1:02X}"
     rmw = lambda reg, v: [f"@i2c1: S {a} {reg:02X} Sr {ar} r00N P", f"@i2c1: S {a} {reg:02X} {v:02X} P"]
     w = lambda reg, v: [f"@i2c1: S {a} {reg:02X} {v:02X} P"]
-    t = (rmw(0x05, 0x13) + w(0x07, 0x02) + rmw(0x11, 0) + rmw(0x13, 0) + rmw(0x14, 0) +
+    t = (w(0x9F, 0x01) + w(0x9F, 0x00) if restart else []) + (rmw(0x05, 0x13) + w(0x07, 0x02) + rmw(0x11, 0) + rmw(0x13, 0) + rmw(0x14, 0) +
          w(0x30, 0x23) + w(0x31, 0x19) + w(0x32, 0x1E) + rmw(0x40, 0) + rmw(0x45, 0) + rmw(0x4D, 0x02) +
          w(0x4E, 0x33) + w(0x61, 0x08) + w(0x62, 0x01) + w(0x4C, 0x10) + w(0x04, 0x01) + w(0x06, 0x78) +
          w(0x60, 0x17))
@@ -821,6 +822,34 @@ class Ct7302Test(unittest.TestCase):
         self.assertEqual(out[:1 + len(ct7302_init_transfers(0x20))],
                          ["@i2c1: S 20 P"] + ct7302_init_transfers(0x20))
         self.assertEqual(out[1 + len(ct7302_init_transfers(0x20))], "@i2c1: S 22 P")
+
+    def test_output_pll_recovery(self):
+        """#130: output PLL of (20) without lock (0x8E bit 2) for three seconds: restart of the chip, set up
+        again a second later with input and volume, silent until the input is selected; three tries"""
+        f = "V40-96ELN"
+        pre = ["#i2cdev=1,20,8E=0F", "#i2cdev=1,22", "#spdif_init", "#ct7302_mux=4", "1|set.1 gain.spdif.1=200",
+               "1|set.1 gain.spdif.2=190", "#i2clog=1"]
+        step = ["#mark", "#events_spdif"]
+        def steps(lines):
+            out = "\n".join(self.transfers(f, pre + lines)).split("@mark")[1:]
+            return [[l for l in s.splitlines() if l.startswith("@i2c1: S 20") and " Sr " not in l] for s in out]
+        def st(v):
+            return [f"#i2creg=1,20,8E={v}"]
+        w = lambda reg, v: f"@i2c1: S 20 {reg:02X} {v:02X} P"
+        restart = [w(0x9F, 1), w(0x9F, 0)]
+        for ok in ("0F", "84", "85"):       # locked, also without a source: never touched
+            self.assertEqual(steps(st(ok) + step * 6), [[]] * 6, ok)
+        out = steps(st("0B") + step * 4 + st("0F") + step * 3)
+        self.assertEqual(out[:2] + out[4:], [[]] * 5)
+        self.assertEqual(out[2], restart)
+        self.assertEqual(out[3][:2], [w(9, 0xFF), w(10, 0xFF)])
+        self.assertEqual(out[3][-3:], [w(4, 4), w(9, 65), w(10, 55)])   # gain.spdif.1 = right = register 10
+        self.assertIn(w(6, 0x78), out[3])
+        # a short loss is no reason; three tries, then no more
+        self.assertEqual(steps((st("0B") + step * 2 + st("0F") + step) * 3), [[]] * 9)
+        self.assertEqual(sum(s == restart for s in steps(st("0B") + step * 30)), 3)
+        p = run(f, pre[:-1] + st("0B") + step * 30 + ["1|get.1 system.spdif.resets"])
+        self.assertIn("system.spdif.resets=3", str(p))
 
     def test_spdif_out_mute(self):
         """#99: with the DSP on the S/PDIF output, CT7302 0x22 is silent while the firmware or the mute block

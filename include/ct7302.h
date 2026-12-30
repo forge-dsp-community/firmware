@@ -18,6 +18,8 @@ uint8_t ct7302_set_spdif_rate(uint8_t khz);  /* 0 = refused (rate not in the tab
 uint8_t ct7302_20_get_form_state(void);
 uint8_t ct7302_22_get_form_state(void);
 uint8_t ct7302_20_spdif_locked(void);        /* PORT (#95): active input of (20) is S/PDIF and locked */
+void ct7302_20_watch(void);                  /* PORT (#130): once a second, restarts (20) without output PLL lock */
+extern uint8_t ct7302_20_resets;             /* restarts of (20) by the watch since the start */
 uint8_t ct7302_spdif_hold(void);             /* PORT (#95): 1 = hold the input scan of (22) while locked */
 uint8_t ct7302_set_spdif_hold(uint8_t on);   /* 0 = refused (no second CT7302) */
 #else
