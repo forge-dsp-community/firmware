@@ -53,6 +53,7 @@ uint8_t twi_rbyte(uint8_t bus, uint8_t ack);
 void twi_stop(uint8_t bus);
 uint8_t twi_sda(uint8_t bus);                            /* i2c1_sda / i2c2_sda pin level */
 void twi_bus_clear(uint8_t bus);
+uint8_t twi_bus_recover(uint8_t bus);  /* PORT (#112): during the start, 1 = SDA is high */
 uint8_t twi_scl_out(uint8_t bus);                        /* i2cN_scl = PORTx.OUT bit 1 */
 uint8_t twi_master_status(uint8_t bus);                  /* TWIx_MASTER_STATUS */                         /* the 8 SCL pulses of i2cN_reset */
 void delay_ms(uint16_t ms);
@@ -64,6 +65,8 @@ struct dspboot_diag {
 	uint16_t quiet_ms;    /* ms waited for silence */
 	uint8_t timeout;      /* 1: SDA did not go low within 2 s (the original waits for the watchdog) */
 	uint8_t retries;      /* PORT (#45): extra probes until the cores on this bus answered */
+	uint8_t recovered;    /* PORT (#112): resets of the cores because SDA stayed low; + 0x10 each time
+	                       * SDA was still low with the cores in reset (held by something else) */
 };
 extern struct dspboot_diag dspboot_diag[3];
 #endif

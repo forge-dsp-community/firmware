@@ -410,6 +410,22 @@ static void store_cmd(const char *l)
 	} else if (!strcmp(l, "#sysinit_done")) {   /* #81: end of a start (main.c) */
 		if (sysinit_done())
 			mcu_reset_delayed();
+	} else if (!strncmp(l, "#watch=", 7)) {      /* #96: #watch=<seconds>,<1 = the input words of core 1 move> */
+		int s = 0, move = 0;
+		sscanf(l + 7, "%d,%d", &s, &move);
+		while (s-- > 0) {
+			uint8_t *w = (uint8_t *)host_i2c_blockdata(1, 0x68, 0x07);  /* what a PEEK returns */
+			if (w && move)
+				w[7]++;
+			host_ms = (uint16_t)(host_ms + 1000);
+			boot_uptime_ms();  /* as the main loop */
+			for (uint8_t i = 0; i < 64; i++)
+				hw_check_dsp_watch();
+		}
+	} else if (!strcmp(l, "#watch_power_on")) {
+		hw_check_watch_power_on();
+	} else if (!strcmp(l, "#outputs_off")) {
+		api_outputs_off();
 	} else if (!strcmp(l, "#modc_init")) {
 		ctrl_modc_init();
 	} else if (!strcmp(l, "#modc")) {             /* one MODC pass */

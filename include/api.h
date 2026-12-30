@@ -74,4 +74,6 @@ uint8_t api_in_input_max(void);
  * remote out (amplifiers) only with FORGE_AUDIO=1 */
 void api_preset_load(uint8_t preset);
 void api_startup_delay(void);
+void api_remote_out_mainloop(void);   /* PORT (#102): remote out on if the preset load had to skip it */
+void api_outputs_off(void);           /* PORT (#96, #100): mute, store, amplifiers off; before a reset */
 #endif

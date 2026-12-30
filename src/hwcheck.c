@@ -80,17 +80,29 @@ void hw_check_dsp_restart(void)
  * tests of #94: no sound until power off). Then the event is logged and the MCU restarts, which
  * resets and loads all DSPs and the preset again, as hw_check_dsp_restart. Not within the first
  * WATCH_MIN_UPTIME_MS after a start, so at most once a minute. Skipped while the core is being
- * written to (dsp_peek returns 0 then) and in the host build. */
+ * written to (dsp_peek returns 0 then) and in the simulator.
+ * PORT (#96): words that never move may also have another reason (converter without clock, another
+ * memory layout), and then a restart does not help. So after a restart by the watch the next one needs
+ * words that have moved since, and there are at most WATCH_MAX_TRIPS until the next power-on (counter in
+ * the EEPROM). After that one log entry, and the watch ends until the next start, its PEEKs too.
+ * Outputs muted and amplifiers off before the reset. */
 #define WATCH_EVERY 64             /* calls at 64 Hz = 1 s */
 #define WATCH_SAME 3
 #define WATCH_MIN_UPTIME_MS 60000UL
+#define WATCH_MAX_TRIPS 3
+#define EE_WATCH_TRIPS 0x0F17  /* byte: restarts by the watch since the last power-on, 0xFF = 0 */
 static uint8_t watch_cnt, watch_same, watch_valid;
+static uint8_t watch_moved, watch_off;
 static uint8_t watch_prev[4][6];
-uint8_t hw_dsp_watch_trips;  /* diagnostics: times it would have restarted (host build) */
+
+void hw_check_watch_power_on(void)
+{
+	eram_wb(EE_WATCH_TRIPS, 0xFF);  /* written only if it differs */
+}
 
 void hw_check_dsp_watch(void)
 {
-	if (++watch_cnt < WATCH_EVERY)
+	if (watch_off || ++watch_cnt < WATCH_EVERY)
 		return;
 	watch_cnt = 0;
 	if (!level_inputs_known())
@@ -109,14 +121,24 @@ void hw_check_dsp_watch(void)
 		watch_valid = 1;
 		return;
 	}
+	if (!same)
+		watch_moved = 1;
 	watch_same = same ? (uint8_t)(watch_same + 1) : 0;
 	if (watch_same < WATCH_SAME || boot_uptime_ms() < WATCH_MIN_UPTIME_MS)
 		return;
 	watch_same = 0;
-	hw_dsp_watch_trips++;
-#ifdef __AVR__
-	store_flush();  /* PORT (gui #55) */
-	log_event(LOG_ERROR, LOGM_SYS, LOGE_SYS_DSP_RESTART, 0xF1, 1);  /* p1 0xF1: by the watch */
+#ifndef SIM
+	uint8_t trips = eram_rb(EE_WATCH_TRIPS);
+	if (trips == 0xFF)
+		trips = 0;
+	if (trips >= WATCH_MAX_TRIPS || (trips && !watch_moved)) {
+		watch_off = 1;
+		log_event(LOG_ERROR, LOGM_SYS, LOGE_SYS_DSP_RESTART, 0xF2, trips);  /* p1 0xF2: the watch gave up */
+		return;
+	}
+	eram_wb(EE_WATCH_TRIPS, (uint8_t)(trips + 1));
+	log_event(LOG_ERROR, LOGM_SYS, LOGE_SYS_DSP_RESTART, 0xF1, (uint16_t)(trips + 1));  /* p1 0xF1: by the watch */
+	api_outputs_off();
 	log_mainloop();
 	mcu_reset();
 #endif

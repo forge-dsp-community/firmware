@@ -96,6 +96,8 @@ int main(void)
 	_delay_ms(250);
 	errorcount_init();
 	registers_load();
+	if (!(mcu_reset_flags & RST_SRF_bm))
+		hw_check_watch_power_on();  /* PORT (#96) */
 	boot_magic_clear();  /* PORT (#67): else every power-on after an update waits 58.6 s in the bootloader */
 	boot_mark(BT_REGISTERS);
 	sysinit_check(PIN_READ(PIN_DBG_INIT_FINEST));
