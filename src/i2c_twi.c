@@ -180,6 +180,125 @@ void twi_bus_clear(uint8_t bus)
 	t->MASTER.STATUS = TWI_MASTER_BUSSTATE_IDLE_gc;
 }
 
+/* PORT (#120): i2c_rbuffer for a TAS3108, clocked by software. A read of a TAS3108 by the TWI could end in another
+ * chip: in the middle of the data the CT7302 (0x20) saw a START and took the following bits, one bit off, for
+ * an address and a register. With a data byte 0x10 that is a write to 0x20: found on the bench as loudness
+ * coefficients in its registers, S/PDIF input silent (30.12.2026). The bit in question is the first one after
+ * the ACK. Assumed, not measured: the TAS3108 puts it out late, when SCL is high already. The TWI cannot make
+ * the clock low phase after the ACK longer; here it lasts TAS_ACK_LOW_US more. On the bench 3 hits in 1600
+ * changes before, none in 5600 with it. SCL open drain, waits for a slave that holds it. */
+#define TAS_ACK_LOW_US 20
+
+static uint8_t tas_half;  /* 1 = 100 kHz, 0 = the faster clocks */
+static void tas_pause(void) { if (tas_half) _delay_us(4.5); else _delay_us(1.3); }
+
+static void scl_low(PORT_t *p) { p->DIRSET = PIN1_bm; _delay_us(0.6); }  /* SDA changes only after SCL is low */
+
+static void scl_high(PORT_t *p)
+{
+	p->DIRCLR = PIN1_bm;
+	for (uint16_t n = 0; n < 11000 && !(p->IN & PIN1_bm); n++)
+		_delay_us(1);
+	if (!(p->IN & PIN1_bm))
+		i2c_err = 1;
+	tas_pause();
+}
+
+static uint8_t tas_bit(PORT_t *p, uint8_t out)  /* SCL is low before and after */
+{
+	if (out)
+		p->DIRCLR = PIN0_bm;
+	else
+		p->DIRSET = PIN0_bm;
+	tas_pause();
+	scl_high(p);
+	uint8_t in = p->IN & PIN0_bm;
+	scl_low(p);
+	return in;
+}
+
+static void tas_start(PORT_t *p)  /* also repeated: SCL is low then */
+{
+	p->DIRCLR = PIN0_bm;
+	tas_pause();
+	scl_high(p);
+	p->DIRSET = PIN0_bm;
+	tas_pause();
+	scl_low(p);
+}
+
+static void tas_stop(PORT_t *p)
+{
+	p->DIRSET = PIN0_bm;
+	tas_pause();
+	scl_high(p);
+	p->DIRCLR = PIN0_bm;
+	tas_pause();
+}
+
+static void tas_send(PORT_t *p, uint8_t b)
+{
+	for (uint8_t i = 0; i < 8; i++, b <<= 1)
+		tas_bit(p, b & 0x80);
+	if (tas_bit(p, 1))
+		i2c_err = 1;  /* NACK */
+	_delay_us(TAS_ACK_LOW_US);
+}
+
+static uint8_t tas_receive(PORT_t *p, uint8_t ack)
+{
+	uint8_t v = 0;
+	for (uint8_t i = 0; i < 8; i++)
+		v = (uint8_t)(v << 1 | tas_bit(p, 1));
+	tas_bit(p, !ack);
+	p->DIRCLR = PIN0_bm;
+	_delay_us(TAS_ACK_LOW_US);
+	return v;
+}
+
+void twi_tas_read(uint8_t bus)
+{
+	TWI_t *t = twi(bus);
+	PORT_t *p = port(bus);
+	for (uint16_t n = 0; n < TIMEOUT; n++)  /* the STOP of the last transfer */
+		if ((t->MASTER.STATUS & TWI_MASTER_BUSSTATE_gm) != TWI_MASTER_BUSSTATE_OWNER_gc)
+			break;
+	wait_bus_free(t, bus);
+	i2c_err = 0;
+	tas_half = t->MASTER.BAUD >= TWI_BAUDVAL;
+	uint8_t dir = p->DIR & (PIN0_bm | PIN1_bm);
+	p->DIRCLR = PIN0_bm | PIN1_bm;
+	t->MASTER.CTRLA &= ~TWI_MASTER_ENABLE_bm;
+	p->OUTCLR = PIN0_bm | PIN1_bm;
+	if (!(p->IN & PIN0_bm))  /* a slave is still sending: 9 clocks hold a NACK for it, then a STOP */
+		for (uint8_t i = 0; i < 9; i++) {
+			scl_low(p);
+			tas_bit(p, 1);
+		}
+	scl_low(p);
+	tas_stop(p);
+	tas_start(p);
+	tas_send(p, i2c_device_addr);
+	if (!i2c_err)
+		tas_send(p, i2c_reg);
+	if (!i2c_err) {
+		tas_start(p);
+		tas_send(p, (uint8_t)(i2c_device_addr + 1));
+	}
+	do {
+		buffer_bytes[i2c_size ? i2c_size : 1] = i2c_err ? 0xFF : tas_receive(p, i2c_size > 1);
+		if (i2c_size > 1)
+			i2c_size--;
+		else
+			break;
+	} while (1);
+	tas_stop(p);
+	p->OUTSET = PIN0_bm | PIN1_bm;
+	p->DIRSET = dir;
+	t->MASTER.CTRLA |= TWI_MASTER_ENABLE_bm;
+	t->MASTER.STATUS = TWI_MASTER_BUSSTATE_IDLE_gc;
+}
+
 /* PORT (#112): frees the bus for the program load of the TAS3108. Unlike twi_bus_clear (as the original:
  * 8 clocks of 1 us, no STOP) it goes on until SDA is high, at most 9 clocks a round at 100 kHz, and ends
  * with a STOP, so that every device on the bus is idle afterwards. Only during the start: no other master

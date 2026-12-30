@@ -51,6 +51,7 @@ void twi_repstart(uint8_t bus);
 void twi_wbyte(uint8_t bus, uint8_t b);
 uint8_t twi_rbyte(uint8_t bus, uint8_t ack);
 void twi_stop(uint8_t bus);
+void twi_tas_read(uint8_t bus);                          /* PORT (#120): i2c_rbuffer for a TAS3108 */
 uint8_t twi_sda(uint8_t bus);                            /* i2c1_sda / i2c2_sda pin level */
 void twi_bus_clear(uint8_t bus);
 uint8_t twi_bus_recover(uint8_t bus);  /* PORT (#112): during the start, 1 = SDA is high */
