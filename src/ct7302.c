@@ -192,6 +192,30 @@ uint8_t ct7302_set_spdif_rate(uint8_t khz)
 	return 1;
 }
 
+/* PORT (#99): the tap for the S/PDIF output lies before the output levels and the DAC, so the mute of the
+ * DAC does not reach it; muted here with the volume of 0x22 (0.5 dB per step, 0xFF = off) */
+static uint8_t spdif_muted = 1;   /* silent like the DAC until the first unmute after the start */
+#define SPDIF_MUTE_STEP 8   /* 4 dB, about 0.6 ms: 20 ms for the whole way */
+
+static void vol_22(uint8_t v)
+{
+	i2c_device_addr = 0x22;
+	w(BAS_CT7302_REG_VOL_LEFT, v);
+	w(BAS_CT7302_REG_VOL_RIGHT, v);
+}
+
+void ct7302_spdif_mute(uint8_t on)
+{
+	if (on == spdif_muted)
+		return;
+	spdif_muted = on;
+	if (!(hardware_other & (1u << BAS_CT7302_22_RDY)) || !ct7302_spdif_out_dsp())
+		return;
+	for (uint16_t a = SPDIF_MUTE_STEP; a < 0xFF; a += SPDIF_MUTE_STEP)
+		vol_22((uint8_t)(on ? a : 0xFF - a));
+	vol_22(on ? 0xFF : 0x00);
+}
+
 uint8_t ct7302_set_spdif_out(uint8_t dsp)
 {
 	if (!(hardware_other & (1u << BAS_CT7302_22_RDY)))
@@ -205,8 +229,7 @@ uint8_t ct7302_set_spdif_out(uint8_t dsp)
 	/* PORT (#82): ct7302_init_sub clears VOLUME_SHIFT_GAIN (+18 dB -> +0 dB, as the original); with the
 	 * start value 0x24 of registers 9/10 (-18 dB) the S/PDIF output was 18 dB below the DSP. With the
 	 * DSP output 0 dB (0x00), with the input scan the start value as before. */
-	w(BAS_CT7302_REG_VOL_LEFT, dsp ? 0x00 : SPDIF_VOL_START);
-	w(BAS_CT7302_REG_VOL_RIGHT, dsp ? 0x00 : SPDIF_VOL_START);
+	vol_22(!dsp ? SPDIF_VOL_START : spdif_muted ? 0xFF : 0x00);
 	apply_rate();   /* #83: the chosen rate only with the DSP output; back to the start values without */
 	return 1;
 }

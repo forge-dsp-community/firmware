@@ -327,8 +327,8 @@ static void cmd_set_system_hardware(void)
 	mcu_reset_delayed();
 }
 
-/* system.cfg.change=on|off: off keeps the outputs muted after changes until set back
- * (auto unmute counter "on"), on unmutes 8 passes after the last change */
+/* system.cfg.change=on|off: on = a series of changes follows, outputs that a change mutes stay muted
+ * (auto unmute counter "on", 16383 passes); off = done, unmuted 8 passes later */
 static void cmd_set_system_cfg(void)
 {
 	if (req_w(cmd_req_word_three) != 0x6368 || req_w(cmd_req_word_four) != 0x0000) {

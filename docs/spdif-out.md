@@ -5,7 +5,7 @@ Ausgang nur, was der zweite CT7302 gerade abtastete, also wechselnd die Eingäng
 
 Der Abgriff liegt **im ersten DSP-Kern**, nicht hinter den Ausgangsketten: Der S/PDIF-Ausgang trägt die
 Mixer-Ausgänge 1/2 von Kern 1, also Eingangsdelay, Eingangspegel, Mixer und die beiden Summen-Ketten mit je
-72 Biquads. Filter, Laufzeit, Pegel und Mute der Ausgangskanäle (Kern 2/3) wirken nicht auf S/PDIF (Abschnitt 3).
+72 Biquads. Filter, Laufzeit, Pegel und `mute.out` der Ausgangskanäle wirken nicht auf S/PDIF (Abschnitt 3).
 
 **Stand:** Am 96ELN PCB 4.0 gemessen und gehört (21.11.2026, Firmware 2.9.1-7): Ton am Empfänger, Filter der
 Summen-Ketten wirken, `gain.out` wirkt nicht.
@@ -75,13 +75,14 @@ Was wirkt und was nicht:
 | Eingangsdelay, Eingangspegel, Mixer, Summen-Ketten (Filter & EQ der Summen) | wirkt |
 | Filter, Laufzeit, Phase, Pegel (`gain.out`) der Ausgänge 1–8 | wirkt nicht (gemessen: alle `gain.out` auf 0, Ton bleibt) |
 | `mute.out` | wirkt nicht (Mute im D/A-Wandler) |
+| Stummschalten aller Ausgänge durch die Firmware (Presetwechsel, Eingang, Delay, Abschalten, Hardwarefehler, beschädigte Presetdaten) oder den Mute-Block mit allen 8 Ausgängen | wirkt (#99): Rampe von etwa 20 ms über die Lautstärke des CT7302 0x22. Nur mit Quelle 1 |
 | Lautstärkeblock auf die Summen A/B (#71) | wirkt (skaliert die Mixer-Koeffizienten in Kern 1) |
 
 Pegel prüfen: `get system.vu.spdif` zweimal abfragen (die erste Abfrage startet die Messung); `[L,R]` × 0,5 ergibt dB
 über −127,5 dBFS, gemessen am Abgriff in Kern 1 (#91, nur Bring-up-Builds). Der CT7302 gibt das Signal im DSP-Modus
 mit 0 dB weiter (Firmware bis 2.9.1: −18 dB).
 
-Für Stille den Mixer oder die Summen herunterziehen. Laufzeit je Kanal gibt es auf diesem Weg nur über das
+Für dauerhafte Stille den Mixer oder die Summen herunterziehen. Laufzeit je Kanal gibt es auf diesem Weg nur über das
 Eingangsdelay.
 
 ## Grenzen
